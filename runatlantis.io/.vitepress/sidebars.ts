@@ -66,6 +66,7 @@ const en: SidebarItem[] = [
         items: [
           { text: "Overview", link: "/docs/using-atlantis" },
           { text: "API endpoints", link: "/docs/api-endpoints" },
+          { text: "Native Terragrunt (experimental)", link: "/docs/native-terragrunt" },
         ]
       },
       {

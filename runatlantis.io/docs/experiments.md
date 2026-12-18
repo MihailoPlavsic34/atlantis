@@ -39,10 +39,15 @@ Names are lowercase and match exactly. Unknown names, wildcard values, `all`, an
 | [API](api-endpoints.md#main-endpoints) | `api` | Experimental | Plan/apply: v0.19.8+. Experiment gate: unreleased (Main only). | Requires `api`; authenticated commands also require `api-secret` | [ADR 0002](/contributing/adr/0002-api-enhancement-drift-detection.md) | [API development #6162](https://github.com/runatlantis/atlantis/issues/6162) |
 | [Drift detection](api-endpoints.md#drift-detection-and-remediation-alpha) | `drift-detection` | Experimental | Legacy API: v0.45.0+. Experiment gate: unreleased (Main only). | Requires `drift-detection`, `api-secret`, and drift enable flags | [ADR 0002](/contributing/adr/0002-api-enhancement-drift-detection.md) | [Development #7033](https://github.com/runatlantis/atlantis/issues/7033) |
 | [Durable storage](#durable-storage) | `durable-storage` | Experimental | Unreleased (Main only). | Requires `durable-storage` and structured `storage` configuration | [ADR 0005](/contributing/adr/0005-use-durable-storage-with-one-data-model.md) | [Development #7031](https://github.com/runatlantis/atlantis/issues/7031) |
+| [Native Terragrunt](#native-terragrunt) | `terragrunt` | Experimental | Unreleased (Main only). | Requires a trusted repository and access to the selected tools and backend | [Stack plan review](native-terragrunt.md#review-a-stack-plan) | [Native support #7152](https://github.com/runatlantis/atlantis/issues/7152) |
 
-The supported names are `api`, `drift-detection`, and `durable-storage`. API and drift detection permit separate route groups. Durable storage permits the structured storage configuration; it grants no API or drift permission. No current release tag contains this setting.
+The supported names are `api`, `drift-detection`, `durable-storage` and `terragrunt`. API and drift detection permit separate route groups. Durable storage permits the structured storage configuration. It grants no API or drift permission. No current release tag contains this setting.
 
 API and drift detection share ADR 0002, but have separate tracking issues and graduation criteria. Graduating either one does not make the other stable.
+
+## Native Terragrunt
+
+Set `ATLANTIS_EXPERIMENTS=terragrunt` to discover units and stacks in trusted repositories. Atlantis can preview a new stack with plan-only mocks and apply it with live outputs. Existing members use saved plans. See [Native Terragrunt](native-terragrunt.md) for setup, limitations, rollback and the [graduation checklist](native-terragrunt.md#terragrunt-graduation-checklist).
 
 ## Upgrading existing alpha features
 

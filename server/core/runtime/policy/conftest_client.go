@@ -170,10 +170,11 @@ func NewPolicyArg(parameter string) Arg {
 }
 
 type ConftestTestCommandArgs struct {
-	PolicyArgs []Arg
-	ExtraArgs  []string
-	InputFile  string
-	Command    string
+	AdditionalInputs []string
+	PolicyArgs       []Arg
+	ExtraArgs        []string
+	InputFile        string
+	Command          string
 	// Env are the environment variables the conftest process will receive.
 	// Administrator-configured values are expanded against them, since the
 	// previous shell-based command line expanded them too.
@@ -194,7 +195,9 @@ func (c ConftestTestCommandArgs) build() ([]string, error) {
 	}
 
 	// add hardcoded options
-	commandArgs = append(commandArgs, c.InputFile, "--no-color")
+	commandArgs = append(commandArgs, c.InputFile)
+	commandArgs = append(commandArgs, c.AdditionalInputs...)
+	commandArgs = append(commandArgs, "--no-color")
 
 	// add extra args provided through server config
 	for _, extraArg := range c.ExtraArgs {
@@ -316,7 +319,24 @@ func NewConfTestExecutorWorkflow(log logging.SimpleLogging, versionRootDir strin
 func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePath string, envs map[string]string, workdir string, extraArgs []string) (string, error) {
 	ctx.Log.Debug("policy sets, %v ", ctx.PolicySets)
 
-	inputFile := filepath.Join(workdir, ctx.GetShowResultFileName())
+	inputs := []string{filepath.Join(workdir, ctx.GetShowResultFileName())}
+	if ctx.Terragrunt != nil {
+		if len(ctx.TerragruntPolicyInputs) == 0 {
+			return "", errors.New("missing Terragrunt policy inputs")
+		}
+		dir, err := os.MkdirTemp("", "atlantis-tg-policy-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(dir)
+		inputs = make([]string, len(ctx.TerragruntPolicyInputs))
+		for i, doc := range ctx.TerragruntPolicyInputs {
+			inputs[i] = filepath.Join(dir, fmt.Sprintf("%d.json", i))
+			if err := os.WriteFile(inputs[i], []byte(doc), 0600); err != nil {
+				return "", err
+			}
+		}
+	}
 	var policySetResults []models.PolicySetResult
 	var combinedErr error
 
@@ -325,16 +345,20 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 
 		// Let's not fail the whole step because of a single failure. Log and fail silently
 		if resolveErr != nil {
+			if ctx.Terragrunt != nil {
+				return "", fmt.Errorf("resolving policy set %q: %w", policySet.Name, resolveErr)
+			}
 			ctx.Log.Err("Error resolving policyset %s. err: %s", policySet.Name, resolveErr.Error())
 			continue
 		}
 
 		args := ConftestTestCommandArgs{
-			PolicyArgs: []Arg{NewPolicyArg(path)},
-			ExtraArgs:  extraArgs,
-			InputFile:  inputFile,
-			Command:    executablePath,
-			Env:        envs,
+			PolicyArgs:       []Arg{NewPolicyArg(path)},
+			ExtraArgs:        extraArgs,
+			InputFile:        inputs[0],
+			AdditionalInputs: inputs[1:],
+			Command:          executablePath,
+			Env:              envs,
 		}
 
 		serializedArgs, _ := args.build()
@@ -356,7 +380,10 @@ func (c *ConfTestExecutorWorkflow) Run(ctx command.ProjectContext, executablePat
 
 		// Sanitize before hashing so that hashes are stable across runs
 		// (temp file paths vary) and match what ends up in PolicyOutput.
-		sanitizedOutput := c.sanitizeOutput(inputFile, cmdOutput)
+		sanitizedOutput := cmdOutput
+		for _, file := range inputs {
+			sanitizedOutput = c.sanitizeOutput(file, sanitizedOutput)
+		}
 
 		result, regexErr := models.NewPolicySetResult(
 			policySet.Name,

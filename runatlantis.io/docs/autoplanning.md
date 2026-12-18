@@ -3,7 +3,9 @@
 On any **new** pull request or **new commit** to an existing pull request, Atlantis will attempt to
 run `terraform plan` in the directories it thinks hold modified Terraform projects.
 
-The algorithm it uses is as follows:
+Servers with the [native Terragrunt experiment](native-terragrunt.md#how-atlantis-selects-units) also check for changes to units, stacks and files they read.
+
+The algorithm for Terraform projects is as follows:
 
 1. Get list of all modified files in pull request
 1. Filter to those matching the configured [`--autoplan-file-list`](server-configuration.md#autoplan-file-list) (default includes `.tf`, `.tf.json`, `.tfvars`, `.tofu`, `.tofu.json`, etc.)

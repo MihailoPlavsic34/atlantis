@@ -42,6 +42,18 @@ test.describe('experiment documentation', () => {
     }
   });
 
+  test('links experimental Terragrunt settings to the operator guide', async ({ page }) => {
+    await page.goto(`${origin}${main}`);
+    const flags = ['autoplan-limit', 'bootstrap', 'cache-max-mib', 'cascade-dependencies', 'mirror', 'provider-cache', 'version'];
+    for (const flag of flags) {
+      await expect(page.locator(`h3#terragrunt-${flag}`)).toContainText('Experimental');
+    }
+    await page.locator('h3#terragrunt-autoplan-limit + p a').click();
+    await expect(page).toHaveURL(`${origin}/versions/main/docs/native-terragrunt.html`);
+    await expect(page.locator('h2#disable-and-roll-back')).toBeVisible();
+    await expect(page.locator('h2#terragrunt-graduation-checklist')).toBeVisible();
+  });
+
   test('identifies drift configuration as experimental and links its limitations', async ({ page }, testInfo) => {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.goto(`${origin}${main}`);

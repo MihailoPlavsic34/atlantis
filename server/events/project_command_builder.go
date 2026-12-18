@@ -98,6 +98,7 @@ func NewInstrumentedProjectCommandBuilder(
 	terraformClient tfclient.Client,
 	planStore runtime.PlanStore,
 	localSharePlanDir string,
+	tg ...*TerragruntService,
 ) *InstrumentedProjectCommandBuilder {
 	scope = scope.SubScope("builder")
 
@@ -132,6 +133,9 @@ func NewInstrumentedProjectCommandBuilder(
 		planStore,
 	)
 	builder.LocalSharePlanDir = localSharePlanDir
+	if len(tg) != 0 {
+		builder.Terragrunt = tg[0]
+	}
 
 	return &InstrumentedProjectCommandBuilder{
 		ProjectCommandBuilder: builder,
@@ -283,6 +287,7 @@ type ProjectCommandBuilder interface {
 // This class combines the data from the comment and any atlantis.yaml file or
 // Atlantis server config and then generates a set of contexts.
 type DefaultProjectCommandBuilder struct {
+	Terragrunt *TerragruntService
 	// Parses and validates server-side repo config files and repo-level atlantis.yaml files.
 	ParserValidator *config.ParserValidator
 	// Determines which projects were modified in a given pull request.
@@ -379,6 +384,11 @@ func (p *DefaultProjectCommandBuilder) BuildAutoplanCommands(ctx *command.Contex
 		}
 		autoplanEnabled = append(autoplanEnabled, projCtx)
 	}
+	if p.Terragrunt != nil {
+		if err := p.Terragrunt.limitAutoplan(autoplanEnabled); err != nil {
+			return nil, err
+		}
+	}
 	return autoplanEnabled, nil
 }
 
@@ -462,7 +472,7 @@ func (p *DefaultProjectCommandBuilder) shouldSkipClone(ctx *command.Context, mod
 	// cloning to ensure all the return values are set properly with
 	// the actual clone directory.
 
-	if !p.SkipCloneNoChanges || !p.VCSClient.SupportsSingleFileDownload(ctx.Pull.BaseRepo) {
+	if p.Terragrunt != nil || !p.SkipCloneNoChanges || !p.VCSClient.SupportsSingleFileDownload(ctx.Pull.BaseRepo) {
 		return false, nil
 	}
 	repoCfgFile := p.GlobalCfg.RepoConfigFile(ctx.Pull.BaseRepo.ID())
@@ -741,6 +751,11 @@ func (p *DefaultProjectCommandBuilder) getMergedProjectCfgs(ctx *command.Context
 		}
 	}
 
+	native, err := p.discoverTerragrunt(ctx, repoDir, repoCfg, modifiedFiles, false)
+	if err != nil {
+		return nil, err
+	}
+	mergedCfgs = append(mergedCfgs, native.projects...)
 	if p.autoDiscoverModeEnabled(ctx, repoCfg) {
 		ctx.Log.Info("automatic project discovery enabled. Will run automatic detection")
 
@@ -760,6 +775,9 @@ func (p *DefaultProjectCommandBuilder) getMergedProjectCfgs(ctx *command.Context
 		}
 		for _, mp := range allModifiedProjects {
 			path := filepath.Clean(mp.Path)
+			if native.owns(path) {
+				continue
+			}
 			if p.isAutoDiscoverPathIgnored(ctx, repoCfg, path) {
 				continue
 			}
@@ -795,6 +813,11 @@ func (p *DefaultProjectCommandBuilder) getAllMergedProjectCfgs(ctx *command.Cont
 		configuredProjDirs[filepath.Clean(project.Dir)] = true
 	}
 
+	native, err := p.discoverTerragrunt(ctx, repoDir, repoCfg, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	mergedCfgs = append(mergedCfgs, native.projects...)
 	if !p.autoDiscoverModeEnabled(ctx, repoCfg) {
 		return mergedCfgs, nil
 	}
@@ -805,6 +828,9 @@ func (p *DefaultProjectCommandBuilder) getAllMergedProjectCfgs(ctx *command.Cont
 	}
 	ctx.Log.Info("automatically discovered %d additional project(s): %v", len(projectDirs), projectDirs)
 	for _, projectDir := range projectDirs {
+		if native.owns(projectDir) {
+			continue
+		}
 		absProjectDir := filepath.Join(repoDir, projectDir)
 		workspace, err := p.ProjectFinder.DetermineWorkspaceFromHCL(ctx.Log, absProjectDir, p.DefaultTFDistribution)
 		if err != nil {
@@ -1847,23 +1873,29 @@ func (p *DefaultProjectCommandBuilder) buildProjectCommandCtxWithCfg(ctx *comman
 		}
 
 		projCfg = p.GlobalCfg.DefaultProjCfg(ctx.Log, ctx.Pull.BaseRepo.ID(), repoRelDir, workspace)
-		projCtxs = append(projCtxs,
-			p.ProjectCommandContextBuilder.BuildProjectContext(
-				ctx,
-				cmd,
-				subCmd,
-				projCfg,
-				commentFlags,
-				repoDir,
-				automerge,
-				parallelApply,
-				parallelPlan,
-				verbose,
-				abortOnExecutionOrderFail,
-				p.TerraformExecutor,
-			)...)
-	}
+		targets, err := p.terragruntTargets(ctx, repoDir, repoCfgPtr, projCfg, cmd)
+		if err != nil {
+			return nil, err
+		}
+		for _, projCfg := range targets {
+			projCtxs = append(projCtxs,
+				p.ProjectCommandContextBuilder.BuildProjectContext(
+					ctx,
+					cmd,
+					subCmd,
+					projCfg,
+					commentFlags,
+					repoDir,
+					automerge,
+					parallelApply,
+					parallelPlan,
+					verbose,
+					abortOnExecutionOrderFail,
+					p.TerraformExecutor,
+				)...)
+		}
 
+	}
 	if err := p.validateWorkspaceAllowed(repoCfgPtr, repoRelDir, workspace); err != nil {
 		return []command.ProjectContext{}, err
 	}

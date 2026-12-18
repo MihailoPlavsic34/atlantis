@@ -42,6 +42,8 @@ import (
 	"github.com/runatlantis/atlantis/server/core/redis"
 	"github.com/runatlantis/atlantis/server/core/sqlstore"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
+	"github.com/runatlantis/atlantis/server/core/terragrunt"
+	"github.com/runatlantis/atlantis/server/core/terragrunt/tools"
 	"github.com/runatlantis/atlantis/server/jobs"
 	"github.com/runatlantis/atlantis/server/metrics"
 	"github.com/runatlantis/atlantis/server/scheduled"
@@ -783,6 +785,41 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	)
 
 	projectFinder := &events.DefaultProjectFinder{}
+	var nativeTG *events.TerragruntService
+	if slices.Contains(userConfig.Experiments, terragruntExperiment) {
+		if terraformClient == nil || defaultTfVersion == nil {
+			return nil, fmt.Errorf("native Terragrunt requires a configured Terraform or OpenTofu client")
+		}
+		installer := tools.NewInstaller(binDir, userConfig.TFDownload)
+		if userConfig.TerragruntMirror != "" {
+			installer.Mirror = userConfig.TerragruntMirror
+		}
+		engine := "terraform"
+		if defaultTfDistribution.BinName() == "tofu" {
+			engine = "opentofu"
+		}
+		nativeTG = &events.TerragruntService{
+			BaseFile: func(ctx context.Context, p command.ProjectContext, root, name string) (bool, []byte, error) {
+				if userConfig.CheckoutStrategy == "merge" {
+					return terragrunt.BaseFile(ctx, root, p.Pull.BaseBranch, name)
+				}
+				if !vcsClient.SupportsSingleFileDownload(p.Pull.BaseRepo) {
+					return false, nil, fmt.Errorf("cannot compare Terragrunt config to the base branch, use merge checkout")
+				}
+				return vcsClient.GetFileContent(p.Log, p.Pull.BaseRepo, p.Pull.BaseBranch, name)
+			},
+			Catalog:              terragrunt.NewCatalog(int64(userConfig.TerragruntCacheMaxMiB) << 20),
+			AutoplanLimit:        userConfig.TerragruntAutoplanLimit,
+			Cascade:              userConfig.TerragruntCascade,
+			ProviderCache:        userConfig.TerragruntProviderCache,
+			Bootstrap:            userConfig.TerragruntBootstrap,
+			DefaultVersion:       userConfig.TerragruntVersion,
+			DefaultEngine:        engine,
+			DefaultEngineVersion: defaultTfVersion.String(),
+			Ensure:               installer.Ensure,
+			EngineBinary:         terraformClient.EngineBinary,
+		}
+	}
 	projectCommandBuilder := events.NewInstrumentedProjectCommandBuilder(
 		logger,
 		policyChecksEnabled,
@@ -810,6 +847,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		terraformClient,
 		planStore,
 		userConfig.SharePlanDir,
+		nativeTG,
 	)
 
 	showStepRunner, err := runtime.NewShowStepRunner(terraformClient, defaultTfDistribution, defaultTfVersion)
@@ -849,6 +887,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 
 	projectCommandRunner := &events.DefaultProjectCommandRunner{
+		Terragrunt:              nativeTG,
 		VcsClient:               vcsClient,
 		VarFileAllowlistChecker: varFileAllowlistChecker,
 		Locker:                  projectLocker,

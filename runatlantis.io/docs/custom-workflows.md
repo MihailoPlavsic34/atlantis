@@ -311,6 +311,8 @@ generating the `cdk.tf.json` Terraform files.
 
 ### Terragrunt
 
+The [native Terragrunt experiment](native-terragrunt.md) uses the built-in workflow for discovered units and stacks. The custom workflow below works without the experiment.
+
 Atlantis supports running custom commands in place of the default Atlantis
 commands. We can use this functionality to enable
 [Terragrunt](https://github.com/gruntwork-io/terragrunt).

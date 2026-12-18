@@ -1698,6 +1698,49 @@ ATLANTIS_STATS_NAMESPACE="myatlantis"
 
 Namespace for emitting stats/metrics. See [stats](stats.md) section.
 
+### `--terragrunt-autoplan-limit` <Badge text="Experimental" type="warning"/>
+
+All `--terragrunt-*` settings require the [native Terragrunt experiment](native-terragrunt.md).
+Atlantis rejects explicit settings at startup if the experiment is off, even when they match the defaults.
+
+Set `ATLANTIS_TERRAGRUNT_AUTOPLAN_LIMIT` to a positive integer. The
+[Terragrunt experiment](experiments.md#native-terragrunt) limits automatic
+plans to 100 units by default. If a change exceeds the limit, plan a smaller
+scope manually.
+
+### `--terragrunt-bootstrap` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_BOOTSTRAP=false` to require saved plans for new
+stack members. The default is `true`. New members can preview with plan-only
+mocks and apply together using live dependency outputs.
+
+### `--terragrunt-cache-max-mib` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_CACHE_MAX_MIB` to a positive integer to change the
+estimated memory budget for the discovery cache. The default is 512 MiB per
+server. This cache holds parsed configurations and file mappings.
+
+### `--terragrunt-cascade-dependencies` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_CASCADE_DEPENDENCIES=true` to include transitive
+dependents in plans. The default is `false`.
+
+### `--terragrunt-mirror` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_MIRROR` to an HTTPS release mirror without credentials,
+a query string or a fragment. Atlantis uses
+official releases by default and verifies signed checksums for both sources.
+
+### `--terragrunt-provider-cache` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_PROVIDER_CACHE=false` to disable provider caching
+managed by Atlantis for Terragrunt projects. The default is `true`.
+
+### `--terragrunt-version` <Badge text="Experimental" type="warning"/>
+
+Set `ATLANTIS_TERRAGRUNT_VERSION` to a Terragrunt 1.x release for projects
+without an exact version pin. The default is `1.2.4`.
+
 ### `--tf-distribution`
 
   <Badge text="Deprecated" type="warn"/>

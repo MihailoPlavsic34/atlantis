@@ -80,7 +80,7 @@ var testFlags = map[string]any{
 	DiscardApprovalOnPlanFlag:        true,
 	EmojiReaction:                    "eyes",
 	ExecutableName:                   "atlantis",
-	ExperimentsFlag:                  []string{"api", "drift-detection"},
+	ExperimentsFlag:                  []string{"api", "drift-detection", "terragrunt"},
 	FailOnPreWorkflowHookError:       false,
 	GHAllowMergeableBypassApply:      false,
 	GHHostnameFlag:                   "ghhostname",
@@ -175,6 +175,14 @@ var testFlags = map[string]any{
 	EnableDriftDetectionFlag:         true,
 	EnableDriftRemediationFlag:       true,
 	EnableProfilingAPI:               false,
+
+	"terragrunt-autoplan-limit":       42,
+	"terragrunt-bootstrap":            false,
+	"terragrunt-cache-max-mib":        256,
+	"terragrunt-cascade-dependencies": true,
+	"terragrunt-mirror":               "https://mirror.example.org",
+	"terragrunt-provider-cache":       false,
+	"terragrunt-version":              "1.2.0",
 }
 
 func TestExecute_Defaults(t *testing.T) {

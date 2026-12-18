@@ -235,7 +235,7 @@ func (cb *PolicyCheckProjectCommandContextBuilder) BuildProjectContext(
 func detectProjectTerraformVersion(ctx *command.Context, prjCfg *valid.MergedProjectCfg, repoDir string, terraformClient tfclient.Client) {
 	// If TerraformVersion is not defined in the repo config, look for a
 	// required_version setting in the project's Terraform/OpenTofu config.
-	if prjCfg.TerraformVersion != nil {
+	if prjCfg.Terragrunt != nil || prjCfg.TerraformVersion != nil {
 		return
 	}
 
@@ -289,6 +289,7 @@ func newProjectCommandContext(ctx *command.Context,
 	}
 
 	return command.ProjectContext{
+		Terragrunt:                      projCfg.Terragrunt,
 		CommandName:                     cmd,
 		SubCommand:                      subCommand,
 		ApplyCmd:                        applyCmd,
@@ -333,7 +334,7 @@ func newProjectCommandContext(ctx *command.Context,
 		PullStatus:                      pullStatus,
 		JobID:                           uuid.New().String(),
 		ExecutionOrderGroup:             projCfg.ExecutionOrderGroup,
-		AbortOnExecutionOrderFail:       abortOnExecutionOrderFail,
+		AbortOnExecutionOrderFail:       abortOnExecutionOrderFail || projCfg.Terragrunt != nil,
 		SilencePRComments:               projCfg.SilencePRComments,
 		TeamAllowlistChecker:            teamAllowlistChecker,
 		API:                             ctx.API,

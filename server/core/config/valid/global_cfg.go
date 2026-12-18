@@ -118,7 +118,21 @@ type Repo struct {
 	SilencePRComments         []string
 }
 
+// TerragruntProject is assigned by native discovery only. Repository YAML
+// cannot opt a project into a fresh apply.
+type TerragruntProject struct {
+	Members               []string
+	Ignored               AutoDiscover
+	Stack                 bool
+	Engine, EngineVersion string
+	Reasons               []string
+	AutoplanLimit         int
+	DeclaredUnits         int
+	Connected             bool
+}
+
 type MergedProjectCfg struct {
+	Terragrunt                *TerragruntProject
 	PlanRequirements          []string
 	ApplyRequirements         []string
 	ImportRequirements        []string

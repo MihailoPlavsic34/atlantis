@@ -21,6 +21,11 @@ Untrusted input, roughly from most to least exposed:
 - **Repo-level `atlantis.yaml`** from the PR branch, parsed in `server/core/config/`. Which keys it
   may set is limited by the operator's server-side repo config (`allowed_overrides`,
   `allow_custom_workflows`).
+- **Terragrunt configurations** in the opt-in experiment. Treat HCL, source paths and version
+  pins as PR input. Static discovery must never run hooks or evaluate commands. During execution
+  Terragrunt can run repository code with server credentials. Check path containment, version
+  and signature checks, access to the binary cache and the binding between reviewed and applied
+  members. First-creation previews can use mocks, so policy inputs can differ from live values.
 - **The web UI and REST API**: `/locks`, `/lock`, `/jobs/{id}` and its websocket, `/api/plan`,
   `/api/apply`, `/api/locks`, `/api/drift/*` (token protected), `/github-app/*`, `/status`.
 

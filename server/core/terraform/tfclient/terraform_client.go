@@ -358,6 +358,42 @@ func (c *DefaultClient) detectRequiredCore(log logging.SimpleLogging, d terrafor
 	return module.RequiredCore
 }
 
+// EngineBinary returns the exact executable for TG_TF_PATH. Terraform and
+// OpenTofu can have the same version, so never reuse a version-only entry
+// from another distribution. Installation locks are shared with normal plans.
+func (c *DefaultClient) EngineBinary(log logging.SimpleLogging, engine, requested string) (string, string, error) {
+	if engine != "terraform" && engine != "opentofu" {
+		return "", "", fmt.Errorf("unknown engine %q", engine)
+	}
+	d := terraform.SelectDistribution(c.distribution, &engine)
+	if path, err := exec.LookPath(d.BinName()); err == nil {
+		if local, err := getVersion(path, d.BinName()); err == nil && (requested == "" || local.String() == requested) {
+			abs, err := filepath.Abs(path)
+			return abs, local.String(), err
+		}
+	}
+	if requested == "" {
+		return "", "", fmt.Errorf("pin a version of %s or install it on the server", engine)
+	}
+	v, err := version.NewVersion(requested)
+	if err != nil {
+		return "", "", err
+	}
+	path, err := ensureVersion(log, d, make(map[string]string), c.versionLocks, c.versionsLock, c.downloadLock, v, c.binDir, c.downloadBaseURL, c.downloadAllowed, false)
+	if err != nil {
+		return "", "", err
+	}
+	actual, err := getVersion(path, d.BinName())
+	if err != nil {
+		return "", "", err
+	}
+	if !actual.Equal(v) {
+		return "", "", fmt.Errorf("expected %s %s, got %s", engine, v, actual)
+	}
+	abs, err := filepath.Abs(path)
+	return abs, actual.String(), err
+}
+
 // See Client.EnsureVersion.
 func (c *DefaultClient) EnsureVersion(log logging.SimpleLogging, d terraform.Distribution, v *version.Version) error {
 	if v == nil {

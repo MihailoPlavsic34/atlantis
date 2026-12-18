@@ -7,18 +7,21 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/runatlantis/atlantis/server/core/terragrunt/tools"
 )
 
 // ExperimentsDocumentationURL includes experiments not yet in a stable release.
 const ExperimentsDocumentationURL = "https://www.runatlantis.io/versions/main/docs/experiments.html"
 
 const (
-	apiExperiment     = "api"
-	driftExperiment   = "drift-detection"
-	durableExperiment = "durable-storage"
+	apiExperiment        = "api"
+	driftExperiment      = "drift-detection"
+	durableExperiment    = "durable-storage"
+	terragruntExperiment = "terragrunt"
 )
 
-var knownExperiments = []string{apiExperiment, driftExperiment, durableExperiment}
+var knownExperiments = []string{apiExperiment, driftExperiment, durableExperiment, terragruntExperiment}
 
 // ValidateExperiments checks permissions and prerequisites before startup.
 func (c UserConfig) ValidateExperiments() error {
@@ -28,6 +31,17 @@ func (c UserConfig) ValidateExperiments() error {
 		}
 	}
 	api := slices.Contains(c.Experiments, apiExperiment)
+	if slices.Contains(c.Experiments, terragruntExperiment) {
+		if err := tools.ValidateDefaults(c.TerragruntVersion, c.TerragruntMirror); err != nil {
+			return fmt.Errorf("%w, see %s", err, ExperimentsDocumentationURL)
+		}
+		if c.TerragruntAutoplanLimit < 1 {
+			return fmt.Errorf("terragrunt-autoplan-limit must be positive, see %s", ExperimentsDocumentationURL)
+		}
+		if c.TerragruntCacheMaxMiB < 1 || c.TerragruntCacheMaxMiB > 1<<30 {
+			return fmt.Errorf("terragrunt-cache-max-mib must be between 1 and %d, see %s", 1<<30, ExperimentsDocumentationURL)
+		}
+	}
 	drift := slices.Contains(c.Experiments, driftExperiment)
 	for _, setting := range []struct {
 		name    string

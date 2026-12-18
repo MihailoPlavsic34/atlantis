@@ -27,6 +27,38 @@ import (
 	. "github.com/runatlantis/atlantis/testing"
 )
 
+func TestEngineBinary(t *testing.T) {
+	dir, binDir, cacheDir := mkSubDirs(t)
+	t.Setenv("PATH", dir)
+	Ok(t, writeExecutable(filepath.Join(dir, "terraform"), "echo 'Terraform v1.8.0'"))
+	Ok(t, writeExecutable(filepath.Join(binDir, "tofu1.8.0"), "echo 'OpenTofu v1.8.0'"))
+	Ok(t, writeExecutable(filepath.Join(binDir, "tofu1.9.0"), "echo 'OpenTofu v1.8.0'"))
+	log := logging.NewNoopLogger(t)
+	dist := terraform.NewDistributionTerraformWithDownloader(mocks.NewMockDownloader())
+	client, err := tfclient.NewClient(log, dist, binDir, cacheDir, "", "", "", cmd.DefaultTFVersionFlag, cmd.DefaultTFDownloadURL, false, false, jobmocks.NewMockProjectCommandOutputHandler())
+	Ok(t, err)
+
+	path, actual, err := client.EngineBinary(log, "terraform", "")
+	Ok(t, err)
+	Equals(t, filepath.Join(dir, "terraform"), path)
+	Equals(t, "1.8.0", actual)
+
+	// A Terraform cache entry for the same version cannot satisfy an OpenTofu pin.
+	path, actual, err = client.EngineBinary(log, "opentofu", "1.8.0")
+	Ok(t, err)
+	Equals(t, filepath.Join(binDir, "tofu1.8.0"), path)
+	Equals(t, "1.8.0", actual)
+
+	_, _, err = client.EngineBinary(log, "opentofu", "1.9.0")
+	ErrContains(t, "expected opentofu 1.9.0, got 1.8.0", err)
+	_, _, err = client.EngineBinary(log, "terraform", "1.9.0")
+	ErrContains(t, "downloads are disabled", err)
+	_, _, err = client.EngineBinary(log, "opentofu", "")
+	ErrContains(t, "pin a version", err)
+	_, _, err = client.EngineBinary(log, "unknown", "1.8.0")
+	ErrContains(t, "unknown engine", err)
+}
+
 func TestMustConstraint_PanicsOnBadConstraint(t *testing.T) {
 	t.Log("MustConstraint should panic on a bad constraint")
 	defer func() {

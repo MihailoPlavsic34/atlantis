@@ -23,6 +23,13 @@ const DefaultTFDownloadURL = "https://" + defaultTFDownloadHost
 // The mapstructure tags correspond to flags in cmd/server.go and are used when
 // the config is parsed from a YAML file.
 type UserConfig struct {
+	TerragruntVersion           string         `mapstructure:"terragrunt-version"`
+	TerragruntMirror            string         `mapstructure:"terragrunt-mirror"`
+	TerragruntBootstrap         bool           `mapstructure:"terragrunt-bootstrap"`
+	TerragruntProviderCache     bool           `mapstructure:"terragrunt-provider-cache"`
+	TerragruntCascade           bool           `mapstructure:"terragrunt-cascade-dependencies"`
+	TerragruntAutoplanLimit     int            `mapstructure:"terragrunt-autoplan-limit"`
+	TerragruntCacheMaxMiB       int            `mapstructure:"terragrunt-cache-max-mib"`
 	Storage                     *StorageConfig `mapstructure:"storage" flag:"false"`
 	AllowForkPRs                bool           `mapstructure:"allow-fork-prs"`
 	AllowAPICommands            string         `mapstructure:"allow-api-commands"`

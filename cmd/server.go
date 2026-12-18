@@ -230,6 +230,8 @@ var stringSliceFlags = map[string]stringSliceFlag{
 }
 
 var stringFlags = map[string]stringFlag{
+	"terragrunt-version": {description: "Default Terragrunt 1.x version for projects without a pin."},
+	"terragrunt-mirror":  {description: "Trusted HTTPS mirror for signed Terragrunt releases."},
 	ADTokenFlag: {
 		description: "Azure DevOps token of API user. Can also be specified via the ATLANTIS_AZUREDEVOPS_TOKEN environment variable.",
 	},
@@ -572,6 +574,9 @@ var stringFlags = map[string]stringFlag{
 }
 
 var boolFlags = map[string]boolFlag{
+	"terragrunt-bootstrap":            {description: "Allow reviewed first creation for new Terragrunt stack units.", defaultValue: true},
+	"terragrunt-provider-cache":       {description: "Use Terragrunt provider caching.", defaultValue: true},
+	"terragrunt-cascade-dependencies": {description: "Plan transitive Terragrunt dependents."},
 	AllowForkPRsFlag: {
 		description:  "Allow Atlantis to run on pull requests from forks. A security issue for public repos.",
 		defaultValue: false,
@@ -743,6 +748,8 @@ var boolFlags = map[string]boolFlag{
 	},
 }
 var intFlags = map[string]intFlag{
+	"terragrunt-autoplan-limit": {description: "Maximum number of affected Terragrunt units to plan automatically.", defaultValue: 100},
+	"terragrunt-cache-max-mib":  {description: "Process-wide discovery cache budget in MiB.", defaultValue: 512},
 	CheckoutDepthFlag: {
 		description: fmt.Sprintf("Used only if --%s=%s.", CheckoutStrategyFlag, CheckoutStrategyMerge) +
 			" How many commits to include in each of base and feature branches when cloning repository." +
@@ -985,6 +992,13 @@ func (s *ServerCmd) run() error {
 		}
 	}
 
+	if !slices.Contains(userConfig.Experiments, "terragrunt") {
+		for _, key := range s.Viper.AllKeys() {
+			if strings.HasPrefix(key, "terragrunt-") && s.Viper.IsSet(key) {
+				return fmt.Errorf("%s requires --experiments=terragrunt, enable it or remove the setting, see %s", key, server.ExperimentsDocumentationURL)
+			}
+		}
+	}
 	s.setDefaults(&userConfig, s.Viper)
 
 	// Now that we've parsed the config we can set our local logger to the
@@ -1031,6 +1045,12 @@ func (s *ServerCmd) run() error {
 }
 
 func (s *ServerCmd) setDefaults(c *server.UserConfig, v *viper.Viper) {
+	if !v.IsSet("terragrunt-autoplan-limit") {
+		c.TerragruntAutoplanLimit = intFlags["terragrunt-autoplan-limit"].defaultValue
+	}
+	if !v.IsSet("terragrunt-cache-max-mib") {
+		c.TerragruntCacheMaxMiB = intFlags["terragrunt-cache-max-mib"].defaultValue
+	}
 	if c.AzureDevOpsHostname == "" {
 		c.AzureDevOpsHostname = DefaultADHostname
 	}
