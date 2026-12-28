@@ -6,6 +6,7 @@ package terragrunt
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -92,44 +93,13 @@ type facts struct {
 	refs      []reference
 	locals    map[string]expression
 	malformed bool
+
+	dependencies []dependencyBlock
 }
 
-// Keep only locals that participate in discovery in a unit. Shared HCL
-// documents can export any local to another file and remain uncached.
-func (f *facts) reduce() int64 {
-	used := make(map[string]expression)
-	size := int64(256)
-	var walk func(expression)
-	walk = func(e expression) {
-		size += int64(160 + len(e.text))
-		if e.op == "local" {
-			name, _, _ := strings.Cut(e.text, ".")
-			if local, exists := f.locals[name]; exists {
-				if _, ok := used[name]; !ok {
-					used[name] = local
-					size += int64(192 + len(name))
-					walk(local)
-				}
-			}
-		}
-		for _, child := range e.args {
-			walk(child)
-		}
-	}
-	for _, p := range f.unitPaths {
-		size += int64(64 + len(p))
-	}
-	for _, ref := range f.refs {
-		walk(ref.value)
-	}
-	for name, local := range f.locals {
-		if local.op == "" && (versionPattern.MatchString(local.text) || local.text == "true" || local.text == "false") {
-			used[name] = local
-			size += int64(256 + len(name) + len(local.text))
-		}
-	}
-	f.locals = used
-	return size
+type dependencyBlock struct {
+	path       expression
+	attributes hclsyntax.Attributes
 }
 
 func parseFacts(data []byte) *facts {
@@ -171,6 +141,11 @@ func parseFacts(data []byte) *facts {
 				continue
 			}
 			add("dependency", a["config_path"])
+			block := dependencyBlock{path: expression{op: "?"}, attributes: a}
+			if p := a["config_path"]; p != nil {
+				block.path = expr(p.Expr)
+			}
+			r.dependencies = append(r.dependencies, block)
 		case "dependencies":
 			add("dependency", a["paths"])
 		case "unit", "stack":
@@ -233,10 +208,31 @@ func parseFacts(data []byte) *facts {
 	return r
 }
 
+// snapshot answers path questions about a Git tree. With root set, it reads
+// the checkout on demand instead, which includes generated stack units.
 type snapshot struct {
-	files  map[string]string
+	files  map[string]bool
 	dirs   map[string]bool
 	parsed map[string]*facts
+	root   *os.Root
+}
+
+func (s *snapshot) exists(p string) bool {
+	if s.root != nil {
+		_, err := s.root.Lstat(p)
+		return err == nil
+	}
+	return s.files[p] || s.dirs[p]
+}
+
+// facts returns nil for a missing or unreadable file.
+func (s *snapshot) facts(file string) *facts {
+	if s.root != nil && s.parsed[file] == nil && file != "" {
+		if f, err := readFacts(s.root, file); err == nil {
+			s.parsed[file] = f
+		}
+	}
+	return s.parsed[file]
 }
 
 // Included locals belong to file, but directory helpers run in the including unit.
@@ -287,19 +283,19 @@ func (s *snapshot) resolve(file, dir string, e expression, depth int) string {
 		for d := dir; d != "."; {
 			d = path.Dir(d)
 			p := path.Join(d, name)
-			if s.files[p] != "" || s.dirs[p] {
+			if s.exists(p) {
 				return "@/" + p
 			}
 		}
 		return arg(1)
 	case "field":
 		p := relative(dir, arg(0))
-		if other := s.parsed[p]; other != nil {
+		if other := s.facts(p); other != nil {
 			return s.resolve(p, path.Dir(p), other.locals[e.text], depth+1)
 		}
 	case "local":
 		name, key, has := strings.Cut(e.text, ".locals.")
-		v := s.parsed[file].locals[name]
+		v := s.facts(file).locals[name]
 		if has {
 			v = expression{op: "field", text: key, args: []expression{v}}
 		}
@@ -540,7 +536,7 @@ func (s *snapshot) build() *Index {
 		}
 		for p := d; ; p = path.Dir(p) {
 			for _, pin := range []string{".tool-versions", ".terraform-version", ".terragrunt-version", ".opentofu-version", "mise.toml", ".mise.toml"} {
-				if file := path.Join(p, pin); s.files[file] != "" {
+				if file := path.Join(p, pin); s.files[file] {
 					i.readers[file] = append(i.readers[file], d)
 				}
 			}

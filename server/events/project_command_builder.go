@@ -98,7 +98,7 @@ func NewInstrumentedProjectCommandBuilder(
 	terraformClient tfclient.Client,
 	planStore runtime.PlanStore,
 	localSharePlanDir string,
-	tg ...*TerragruntService,
+	terragrunt *TerragruntService,
 ) *InstrumentedProjectCommandBuilder {
 	scope = scope.SubScope("builder")
 
@@ -133,9 +133,7 @@ func NewInstrumentedProjectCommandBuilder(
 		planStore,
 	)
 	builder.LocalSharePlanDir = localSharePlanDir
-	if len(tg) != 0 {
-		builder.Terragrunt = tg[0]
-	}
+	builder.Terragrunt = terragrunt
 
 	return &InstrumentedProjectCommandBuilder{
 		ProjectCommandBuilder: builder,

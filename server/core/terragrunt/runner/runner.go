@@ -29,12 +29,11 @@ type review struct {
 }
 
 type entry struct {
-	LiveInputs  [32]byte
+	LiveInputs  [32]byte // Digest of the producer outputs that the saved plan used.
 	Unit        unit
 	Mode        string
 	Binary      []byte
 	PreviewJSON json.RawMessage `json:",omitempty"`
-	Outputs     [32]byte
 }
 
 const (
@@ -44,19 +43,7 @@ const (
 
 func (c Config) identity() identity {
 	rel, _ := filepath.Rel(c.RepoDir, c.Dir)
-	return identity{2, rel, c.Head, c.Workspace, c.Version, c.Engine, c.EngineVersion, c.Stack}
-}
-
-// Only saved plans with another saved consumer need output freshness checks.
-func (c Config) outputHash(ctx context.Context, path string) ([32]byte, error) {
-	raw, err := c.run(ctx, path, "run", "--", "output", "-json")
-	if err != nil {
-		return [32]byte{}, err
-	}
-	if !json.Valid([]byte(raw)) {
-		return [32]byte{}, fmt.Errorf("cannot verify outputs in %q", path)
-	}
-	return sha256.Sum256([]byte(raw)), nil
+	return identity{3, rel, c.Head, c.Workspace, c.Version, c.Engine, c.EngineVersion, c.Stack}
 }
 
 func (c Config) validatePlanPath(path string) error {
@@ -92,7 +79,7 @@ func (c Config) Plan(ctx context.Context, planPath string) (string, error) {
 	}
 	var fresh []string
 	var out strings.Builder
-	for i, u := range units {
+	for _, u := range units {
 		e := entry{Unit: u, Mode: saved}
 		if u.Added {
 			e.Mode = preview
@@ -106,35 +93,29 @@ func (c Config) Plan(ctx context.Context, planPath string) (string, error) {
 					return out.String(), fmt.Errorf("%q needs real outputs from %q before a saved plan can be reviewed", u.Path, dep)
 				}
 			}
-			for _, consumer := range units[i+1:] {
-				if !consumer.Added && slices.Contains(consumer.Dependencies, u.Path) {
-					e.Outputs, err = c.outputHash(ctx, u.Path)
-					if err != nil {
-						return out.String(), err
-					}
-					break
-				}
-			}
 			e.LiveInputs, err = c.liveInputs(ctx, u)
 			if err != nil {
 				return out.String(), err
 			}
+			if len(u.Computed) > 0 {
+				fmt.Fprintf(&out, "Warning: Atlantis cannot resolve a dependency path in %s. It cannot detect if those outputs change before apply.\n", strings.Join(u.Computed, ", "))
+			}
 			text, binary, err := c.save(ctx, u.Path)
+			fmt.Fprintln(&out, text)
 			if err != nil {
 				return out.String(), err
 			}
 			e.Binary = binary
-			fmt.Fprintln(&out, text)
 		}
 		plan.Units = append(plan.Units, e)
 	}
 	if len(fresh) > 0 {
 		fmt.Fprintf(&out, "First creation preview for %s. Apply will use live dependency outputs.\n", strings.Join(fresh, ", "))
 		text, err := c.preview(ctx, fresh, plan.Units)
+		fmt.Fprintln(&out, text)
 		if err != nil {
 			return out.String(), err
 		}
-		fmt.Fprintln(&out, text)
 	}
 	if err = ctx.Err(); err != nil {
 		return "", err
@@ -154,34 +135,42 @@ func (c Config) Plan(ctx context.Context, planPath string) (string, error) {
 	return out.String(), os.Rename(f.Name(), planPath)
 }
 
+// liveInputs reads the producer outputs that feed a unit. Comparing the digest
+// at apply catches a producer that changed after the consumer was planned, even
+// when the producer is a separate Atlantis project.
 func (c Config) liveInputs(ctx context.Context, u unit) ([32]byte, error) {
+	if u.MocksUnknown {
+		return [32]byte{}, fmt.Errorf("cannot verify live dependency for %q, use a static config_path with mock_outputs", u.Path)
+	}
+	repo := c
+	repo.Dir = c.RepoDir
 	h := sha256.New()
-	for _, source := range u.MockSources {
-		rel, err := filepath.Rel(c.RepoDir, filepath.Join(c.Dir, source))
-		if source == "" || err != nil || !validPath(rel) {
-			return [32]byte{}, fmt.Errorf("cannot verify live dependency for %q, no binary plan saved", u.Path)
-		}
-		repo := c
-		repo.Dir = c.RepoDir
-		if _, err := repo.read(filepath.Join(rel, "terragrunt.hcl")); err != nil {
+	for _, producer := range u.Producers {
+		if _, err := repo.read(filepath.Join(producer, "terragrunt.hcl")); err != nil {
 			return [32]byte{}, err
 		}
-		if c.ValidateMember != nil {
-			if err = c.ValidateMember(filepath.ToSlash(rel)); err != nil {
-				return [32]byte{}, err
-			}
-		}
-		out, err := c.run(ctx, source, "run", "--", "output", "-json")
+		out, err := repo.run(ctx, producer, "run", "--", "output", "-json")
 		if err != nil {
 			return [32]byte{}, err
 		}
 		var values map[string]json.RawMessage
 		if json.Unmarshal([]byte(out), &values) != nil || len(values) == 0 {
-			return [32]byte{}, fmt.Errorf("cannot save a plan for %q until %q has real outputs", u.Path, source)
+			return [32]byte{}, fmt.Errorf("cannot save a plan for %q until %q has real outputs", u.Path, producer)
 		}
-		fmt.Fprintf(h, "%q%x", source, sha256.Sum256([]byte(out)))
+		fmt.Fprintf(h, "%q%x", producer, sha256.Sum256([]byte(out)))
 	}
 	return [32]byte(h.Sum(nil)), nil
+}
+
+func (c Config) checkLiveInputs(ctx context.Context, e entry) error {
+	current, err := c.liveInputs(ctx, e.Unit)
+	if err != nil {
+		return err
+	}
+	if current != e.LiveInputs {
+		return fmt.Errorf("dependency outputs changed for %q, replan required", e.Unit.Path)
+	}
+	return nil
 }
 
 func (c Config) save(ctx context.Context, path string) (string, []byte, error) {
@@ -193,7 +182,7 @@ func (c Config) save(ctx context.Context, path string) (string, []byte, error) {
 	name := filepath.Join(dir, "binary")
 	text, err := c.run(ctx, path, "run", "--", "plan", "-input=false", "-no-color", "-out="+name)
 	if err != nil {
-		return "", nil, err
+		return text, nil, err
 	}
 	info, err := os.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -233,7 +222,7 @@ func (c Config) preview(ctx context.Context, fresh []string, entries []entry) (s
 	defer os.RemoveAll(dir)
 	out, err := c.batch(ctx, "plan", fresh, "--out-dir", filepath.Join(dir, "binary"), "--json-out-dir", filepath.Join(dir, "json"))
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	reader := Config{Dir: dir}
 	n := 0
@@ -375,14 +364,8 @@ func (c Config) Apply(ctx context.Context, planPath string) (string, error) {
 	for _, e := range r.Units {
 		if e.Mode == preview {
 			fresh = append(fresh, e.Unit.Path)
-		} else {
-			currentInputs, err := c.liveInputs(ctx, e.Unit)
-			if err != nil {
-				return "", err
-			}
-			if currentInputs != e.LiveInputs {
-				return "", fmt.Errorf("dependency outputs changed for %q, replan required", e.Unit.Path)
-			}
+		} else if err := c.checkLiveInputs(ctx, e); err != nil {
+			return "", err
 		}
 	}
 	if len(fresh) > 0 {
@@ -402,31 +385,30 @@ func (c Config) Apply(ctx context.Context, planPath string) (string, error) {
 		return "", err
 	}
 	var out strings.Builder
-	for i, e := range r.Units {
+	applied := false
+	for _, e := range r.Units {
 		if e.Mode != saved {
 			continue
 		}
+		if applied {
+			// An earlier member may have changed the outputs this plan used.
+			if err := c.checkLiveInputs(ctx, e); err != nil {
+				return out.String(), fmt.Errorf("remaining units skipped: %w", err)
+			}
+		}
 		text, err := c.restored(ctx, e, "apply")
+		fmt.Fprintf(&out, "%s (saved plan)\n%s\n", e.Unit.Path, text)
 		if err != nil {
 			return out.String(), fmt.Errorf("applying %q, remaining units skipped, reconcile state and replan: %w", e.Unit.Path, err)
 		}
-		fmt.Fprintf(&out, "%s (saved plan)\n%s\n", e.Unit.Path, text)
-		for _, consumer := range r.Units[i+1:] {
-			if consumer.Mode == saved && slices.Contains(consumer.Unit.Dependencies, e.Unit.Path) {
-				current, err := c.outputHash(ctx, e.Unit.Path)
-				if err != nil || current != e.Outputs {
-					return out.String(), fmt.Errorf("outputs of %q changed or cannot be verified, replan before applying %q", e.Unit.Path, consumer.Unit.Path)
-				}
-				break
-			}
-		}
+		applied = true
 	}
 	if len(fresh) > 0 {
 		text, err := c.batch(ctx, "apply", fresh)
+		fmt.Fprintf(&out, "%s (first creation)\n%s\n", strings.Join(fresh, ", "), text)
 		if err != nil {
 			return out.String(), fmt.Errorf("first creation interrupted, reconcile state and replan: %w", err)
 		}
-		fmt.Fprintf(&out, "%s (first creation)\n%s\n", strings.Join(fresh, ", "), text)
 	}
 	return out.String(), nil
 }

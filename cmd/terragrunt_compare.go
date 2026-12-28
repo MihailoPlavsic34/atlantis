@@ -43,7 +43,7 @@ func (*TerragruntCompareCmd) Init() *cobra.Command {
 			if err = yaml.NewDecoder(f).Decode(&config); err != nil {
 				return fmt.Errorf("reading Atlantis projects: %w", err)
 			}
-			idx, err := tg.NewCatalog(0).Index(cmd.Context(), args[0])
+			idx, err := tg.NewCatalog().Index(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}

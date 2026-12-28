@@ -6,7 +6,6 @@ package terragrunt
 import (
 	"bufio"
 	"bytes"
-	"container/list"
 	"context"
 	"fmt"
 	"io"
@@ -19,154 +18,73 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	lru "github.com/hashicorp/golang-lru/v2"
+	"golang.org/x/sync/singleflight"
 )
 
 const maxConfigSize = 4 << 20
 
-type cacheKey struct{ repo, id string }
-type entry struct {
-	key   cacheKey
-	size  int64
-	index *Index
-	facts *facts
-}
+// Indexing 13,000 units takes about two seconds. Keeping a few recent trees
+// lets plan, policy check and apply share one index per commit.
+const cachedTrees = 8
 
-// Catalog shares immutable results across callers. The parser and discovery
-// settings are fixed for the lifetime of this process-local cache.
+// Catalog shares immutable indexes across callers. Git tree IDs are content
+// addressed, so clones of the same commit for different pull requests share one.
 type Catalog struct {
-	mu           sync.Mutex
-	budget, used int64
-	lru          list.List
-	entries      map[cacheKey]*list.Element
-	repos        map[string]int64
-	building     map[cacheKey]chan struct{}
+	indexes *lru.Cache[string, *Index]
+	builds  singleflight.Group
 }
 
-func NewCatalog(maxBytes int64) *Catalog {
-	return &Catalog{budget: maxBytes, entries: map[cacheKey]*list.Element{}, repos: map[string]int64{}, building: map[cacheKey]chan struct{}{}}
+func NewCatalog() *Catalog {
+	indexes, err := lru.New[string, *Index](cachedTrees)
+	if err != nil {
+		panic(err) // Only a non-positive constant size can fail.
+	}
+	return &Catalog{indexes: indexes}
 }
 
-func (c *Catalog) cached(k cacheKey) entry {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if elem := c.entries[k]; elem != nil {
-		c.lru.MoveToFront(elem)
-		return elem.Value.(entry)
+// Index describes the tree at HEAD, not the files on disk.
+func (c *Catalog) Index(ctx context.Context, repo string) (*Index, error) {
+	tree, err := headTree(ctx, repo)
+	if err != nil {
+		return nil, err
 	}
-	return entry{}
-}
-
-func (c *Catalog) keep(e entry) {
-	cap := min(c.budget, 256<<20)
-	e.size += int64(len(e.key.repo) + len(e.key.id) + 512)
-	if e.size > cap {
-		return
+	if index, ok := c.indexes.Get(tree); ok {
+		return index, nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries[e.key] != nil {
-		return
-	}
-	repo := e.key.repo
-	for c.used+e.size > c.budget || c.repos[repo]+e.size > cap {
-		oldest := c.lru.Back()
-		if c.repos[repo]+e.size > cap {
-			for oldest.Value.(entry).key.repo != repo {
-				oldest = oldest.Prev()
-			}
+	built, err, _ := c.builds.Do(tree, func() (any, error) {
+		index, err := build(ctx, repo, tree, nil)
+		if err == nil {
+			c.indexes.Add(tree, index)
 		}
-		removed := c.lru.Remove(oldest).(entry)
-		delete(c.entries, removed.key)
-		c.used -= removed.size
-		c.repos[removed.key.repo] -= removed.size
-		if c.repos[removed.key.repo] == 0 {
-			delete(c.repos, removed.key.repo)
-		}
+		return index, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	c.used += e.size
-	c.repos[repo] += e.size
-	c.entries[e.key] = c.lru.PushFront(e)
-}
-
-func (i *Index) cost() int64 {
-	size := int64(1024)
-	for _, m := range []map[string][]string{i.readers, i.sources, i.dependents, i.globs} {
-		for p, dirs := range m {
-			size += int64(192 + len(p) + cap(dirs)*16)
-		}
-	}
-	for d := range i.owned {
-		size += int64(640 + len(d))
-		for source, member := range i.sourceMembers[d] {
-			size += int64(128 + len(source) + len(member))
-		}
-		if u := i.units[d]; u != nil {
-			for _, refs := range [][]string{u.Dependencies, u.Unresolved} {
-				size += int64(cap(refs) * 16)
-				for _, ref := range refs {
-					size += int64(len(ref))
-				}
-			}
-		}
-	}
-	return size
-}
-
-func (c *Catalog) Index(ctx context.Context, repoDir string) (*Index, error) {
-	return c.IndexWithUntracked(ctx, repoDir, nil)
+	return built.(*Index), nil
 }
 
 // IndexWithUntracked overlays only the caller's permitted untracked files.
-// Builds with overlays never populate the tree cache.
-func (c *Catalog) IndexWithUntracked(ctx context.Context, repoDir string, untracked []string) (*Index, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+// It never populates the cache.
+func (c *Catalog) IndexWithUntracked(ctx context.Context, repo string, untracked []string) (*Index, error) {
+	if len(untracked) == 0 {
+		return c.Index(ctx, repo)
 	}
-	repo, err := filepath.Abs(repoDir)
+	tree, err := headTree(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(filepath.Join(repo, ".git")); os.IsNotExist(err) {
-		return c.build(ctx, repo, "", nil)
-	}
+	return build(ctx, repo, tree, untracked)
+}
+
+func headTree(ctx context.Context, repo string) (string, error) {
 	hash, err := gitRead(ctx, repo, "rev-parse", "--verify", "HEAD^{tree}").Output()
 	if err != nil {
-		return nil, fmt.Errorf("reading checkout tree: %w", err)
+		return "", fmt.Errorf("reading checkout tree: %w", err)
 	}
-	tree := strings.TrimSpace(string(hash))
-	if len(untracked) > 0 {
-		return c.build(ctx, repo, tree, untracked)
-	}
-	k := cacheKey{repo, "tree:" + tree}
-	for {
-		c.mu.Lock()
-		if elem := c.entries[k]; elem != nil {
-			c.lru.MoveToFront(elem)
-			c.mu.Unlock()
-			return elem.Value.(entry).index, nil
-		}
-		if ready := c.building[k]; ready != nil {
-			c.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-ready:
-				continue
-			}
-		}
-		ready := make(chan struct{})
-		c.building[k] = ready
-		c.mu.Unlock()
-		index, err := c.build(ctx, repo, tree, nil)
-		if err == nil {
-			c.keep(entry{key: k, index: index, size: index.cost()})
-		}
-		c.mu.Lock()
-		delete(c.building, k)
-		close(ready)
-		c.mu.Unlock()
-		return index, err
-	}
+	return strings.TrimSpace(string(hash)), nil
 }
 
 // BaseFile reads a config at the target of an Atlantis merge checkout. A
@@ -219,108 +137,94 @@ func config(file string) bool {
 	return strings.HasSuffix(file, ".hcl") && path.Base(file) != ".terraform.lock.hcl"
 }
 
-func (c *Catalog) build(ctx context.Context, repo, tree string, untracked []string) (*Index, error) {
-	s := snapshot{files: map[string]string{}, dirs: map[string]bool{}, parsed: map[string]*facts{}}
-	if tree != "" {
-		data, err := gitRead(ctx, repo, "ls-tree", "-rz", tree).Output()
-		if err != nil {
-			return nil, fmt.Errorf("listing checkout tree: %w", err)
+func build(ctx context.Context, repo, tree string, untracked []string) (*Index, error) {
+	s := &snapshot{files: map[string]bool{}, dirs: map[string]bool{}, parsed: map[string]*facts{}}
+	data, err := gitRead(ctx, repo, "ls-tree", "-rz", tree).Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing checkout tree: %w", err)
+	}
+	blobs := map[string][]string{} // blob ID to the configurations that contain it
+	for line := range bytes.SplitSeq(data, []byte{0}) {
+		header, name, ok := bytes.Cut(line, []byte{'\t'})
+		file := string(name)
+		if !ok || !bytes.HasPrefix(header, []byte("100")) || excluded(file) {
+			continue
 		}
-		for line := range bytes.SplitSeq(data, []byte{0}) {
-			header, name, ok := bytes.Cut(line, []byte{'\t'})
-			if !ok || !bytes.HasPrefix(header, []byte("100")) {
-				continue
-			}
-			file := string(name)
-			if excluded(file) {
-				continue
-			}
-			s.files[file] = strings.Fields(string(header))[2]
-		}
-	} else {
-		err := filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			file, err := filepath.Rel(repo, p)
-			if err != nil {
-				return err
-			}
-			if excluded(filepath.ToSlash(file)) && d.IsDir() {
-				return fs.SkipDir
-			}
-			if d.Type().IsRegular() {
-				untracked = append(untracked, filepath.ToSlash(file))
-			}
-			return ctx.Err()
-		})
-		if err != nil {
-			return nil, err
+		s.files[file] = true
+		if config(file) {
+			id := strings.Fields(string(header))[2]
+			blobs[id] = append(blobs[id], file)
 		}
 	}
-	if len(untracked) > 0 {
-		root, err := os.OpenRoot(repo)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		for _, file := range untracked {
-			if !fs.ValidPath(file) || excluded(file) || s.files[file] != "" {
-				continue
-			}
-			info, err := root.Lstat(file)
-			if err != nil {
-				return nil, err
-			}
-			if !info.Mode().IsRegular() {
-				continue
-			}
-			s.files[file] = "overlay"
-			if config(file) {
-				if info.Size() > maxConfigSize {
-					return nil, fmt.Errorf("oversized HCL file %q", file)
-				}
-				data, err := root.ReadFile(file)
-				if err != nil {
-					return nil, err
-				}
-				s.parsed[file] = parseFacts(data)
-			}
-		}
+	if err := s.overlay(repo, untracked); err != nil {
+		return nil, err
 	}
-	missing := map[string][]string{}
-	for file, id := range s.files {
+	for file := range s.files {
 		for d := path.Dir(file); d != "." && !s.dirs[d]; d = path.Dir(d) {
 			s.dirs[d] = true
 		}
-		if !config(file) || id == "overlay" {
-			continue
-		}
-		if f := c.cached(cacheKey{repo, id}).facts; f != nil && entryPoint(file) {
-			s.parsed[file] = f
-		} else {
-			missing[id] = append(missing[id], file)
-		}
 	}
-	if len(missing) > 0 {
-		if err := c.blobs(ctx, repo, missing, s.parsed); err != nil {
-			return nil, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
+	if err := readBlobs(ctx, repo, blobs, s.parsed); err != nil {
 		return nil, err
 	}
-	index := s.build()
-	return index, ctx.Err()
+	return s.build(), ctx.Err()
 }
 
-// One batch per snapshot and a bounded queue avoid a subprocess per file and
-// keep unparsed blobs out of the retained cache.
-func (c *Catalog) blobs(ctx context.Context, repo string, missing map[string][]string, parsed map[string]*facts) error {
+func (s *snapshot) overlay(repo string, untracked []string) error {
+	if len(untracked) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, file := range untracked {
+		if !fs.ValidPath(file) || excluded(file) || s.files[file] {
+			continue
+		}
+		info, err := root.Lstat(file)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		s.files[file] = true
+		if config(file) {
+			if s.parsed[file], err = readFacts(root, file); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// readFacts parses one regular configuration file from disk.
+func readFacts(root *os.Root, file string) (*facts, error) {
+	info, err := root.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxConfigSize {
+		return nil, fmt.Errorf("expected a regular HCL file under %d bytes at %q", maxConfigSize, file)
+	}
+	data, err := root.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return parseFacts(data), nil
+}
+
+// readBlobs parses every blob with one git process and a few parsers.
+func readBlobs(ctx context.Context, repo string, blobs map[string][]string, parsed map[string]*facts) error {
+	if len(blobs) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var request strings.Builder
-	for id := range missing {
+	for id := range blobs {
 		request.WriteString(id + "\n")
 	}
 	cmd := gitRead(ctx, repo, "cat-file", "--batch")
@@ -346,19 +250,8 @@ func (c *Catalog) blobs(ctx context.Context, repo string, missing map[string][]s
 					continue
 				}
 				f := parseFacts(job.data)
-				cacheable := true
-				for _, file := range missing[job.id] {
-					if !entryPoint(file) {
-						cacheable = false
-						break
-					}
-				}
-				if cacheable {
-					size := f.reduce()
-					c.keep(entry{key: cacheKey{repo, job.id}, facts: f, size: size})
-				}
 				mu.Lock()
-				for _, file := range missing[job.id] {
+				for _, file := range blobs[job.id] {
 					parsed[file] = f
 				}
 				mu.Unlock()
@@ -366,20 +259,20 @@ func (c *Catalog) blobs(ctx context.Context, repo string, missing map[string][]s
 		})
 	}
 	read := bufio.NewReader(stdout)
-	for range missing {
+	for range blobs {
 		var line string
 		line, err = read.ReadString('\n')
 		if err != nil {
 			break
 		}
 		header := strings.Fields(line)
-		if len(header) != 3 || header[1] != "blob" || missing[header[0]] == nil {
+		if len(header) != 3 || header[1] != "blob" || blobs[header[0]] == nil {
 			err = fmt.Errorf("invalid git object response")
 			break
 		}
 		size, e := strconv.Atoi(header[2])
 		if e != nil || size < 0 || size > maxConfigSize {
-			err = fmt.Errorf("invalid HCL size in %q", missing[header[0]][0])
+			err = fmt.Errorf("invalid HCL size in %q", blobs[header[0]][0])
 			break
 		}
 		buf := make([]byte, size+1)
@@ -401,9 +294,4 @@ func (c *Catalog) blobs(ctx context.Context, repo string, missing map[string][]s
 		return fmt.Errorf("reading Git objects: %w", wait)
 	}
 	return nil
-}
-
-func entryPoint(file string) bool {
-	name := path.Base(file)
-	return name == unitFile || name == stackFile
 }

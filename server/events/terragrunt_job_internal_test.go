@@ -36,7 +36,7 @@ func (r *nativeJobRecorder) Send(_ command.ProjectContext, text string, done boo
 	*r = append(*r, nativeJobMessage{text, done})
 }
 
-func TestTerragruntNativeJobOutput(t *testing.T) {
+func TestTerragruntJobOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		native, suppress    bool
@@ -69,7 +69,7 @@ func TestTerragruntNativeJobOutput(t *testing.T) {
 	}
 }
 
-func TestTerragruntNativePlanComment(t *testing.T) {
+func TestTerragruntPlanComment(t *testing.T) {
 	const header = "Terragrunt 1.2.4 · opentofu 1.13.8\nSelected by source alpha/main.tf\n"
 	const unit = ".terragrunt-stack/alpha (saved plan)\n"
 	const initLog = `Initializing the backend...

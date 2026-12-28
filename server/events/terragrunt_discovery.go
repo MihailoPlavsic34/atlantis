@@ -23,18 +23,10 @@ func (n nativeProjects) owns(dir string) bool {
 	return n.index != nil && n.index.Owns(filepath.ToSlash(dir))
 }
 
+// nativeEnabled follows the documented autodiscover modes. In particular, auto
+// leaves a repository alone when its atlantis.yaml lists projects.
 func (p *DefaultProjectCommandBuilder) nativeEnabled(ctx *command.Context, cfg valid.RepoCfg) bool {
-	if p.Terragrunt == nil {
-		return false
-	}
-	mode := valid.AutoDiscoverMode(p.AutoDiscoverMode)
-	if cfg.AutoDiscover != nil {
-		mode = cfg.AutoDiscover.Mode
-	}
-	if global := p.GlobalCfg.RepoAutoDiscoverCfg(ctx.Pull.BaseRepo.ID()); global != nil {
-		mode = global.Mode
-	}
-	return mode != valid.AutoDiscoverDisabledMode
+	return p.Terragrunt != nil && p.autoDiscoverModeEnabled(ctx, cfg)
 }
 
 func (p *DefaultProjectCommandBuilder) nativeIndex(ctx *command.Context, root string) (*tg.Index, error) {

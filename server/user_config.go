@@ -29,7 +29,6 @@ type UserConfig struct {
 	TerragruntProviderCache     bool           `mapstructure:"terragrunt-provider-cache"`
 	TerragruntCascade           bool           `mapstructure:"terragrunt-cascade-dependencies"`
 	TerragruntAutoplanLimit     int            `mapstructure:"terragrunt-autoplan-limit"`
-	TerragruntCacheMaxMiB       int            `mapstructure:"terragrunt-cache-max-mib"`
 	Storage                     *StorageConfig `mapstructure:"storage" flag:"false"`
 	AllowForkPRs                bool           `mapstructure:"allow-fork-prs"`
 	AllowAPICommands            string         `mapstructure:"allow-api-commands"`

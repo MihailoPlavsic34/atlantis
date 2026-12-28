@@ -1714,12 +1714,6 @@ Set `ATLANTIS_TERRAGRUNT_BOOTSTRAP=false` to require saved plans for new
 stack members. The default is `true`. New members can preview with plan-only
 mocks and apply together using live dependency outputs.
 
-### `--terragrunt-cache-max-mib` <Badge text="Experimental" type="warning"/>
-
-Set `ATLANTIS_TERRAGRUNT_CACHE_MAX_MIB` to a positive integer to change the
-estimated memory budget for the discovery cache. The default is 512 MiB per
-server. This cache holds parsed configurations and file mappings.
-
 ### `--terragrunt-cascade-dependencies` <Badge text="Experimental" type="warning"/>
 
 Set `ATLANTIS_TERRAGRUNT_CASCADE_DEPENDENCIES=true` to include transitive

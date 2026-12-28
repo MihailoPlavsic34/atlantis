@@ -17,14 +17,17 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/runatlantis/atlantis/server/core/terragrunt"
 	"github.com/zclconf/go-cty/cty"
 )
 
 type unit struct {
 	Added        bool
 	Path         string
-	Dependencies []string
-	MockSources  []string
+	Dependencies []string // Members of the same queue, relative to the project.
+	Producers    []string // Directories whose outputs feed this unit, relative to the repository.
+	Computed     []string // Files with a dependency path that Atlantis cannot resolve.
+	MocksUnknown bool     // A computed dependency path also has mock outputs.
 	Input        [32]byte
 }
 
@@ -67,57 +70,55 @@ func (c Config) read(path string) ([]byte, error) {
 	return os.ReadFile(name)
 }
 
-// Do not permit a plan-only substitute to reach an actual apply.
-func validateHCL(src []byte, name string, declared map[string]string, u *unit) error {
+// declareStack adds the literal generation paths in a stack file to declared.
+func declareStack(src []byte, name string, declared map[string]string) error {
 	file, diags := hclsyntax.ParseConfig(src, name, hcl.InitialPos)
 	if diags.HasErrors() {
 		return fmt.Errorf("invalid Terragrunt configuration in %q", name)
 	}
 	for _, block := range file.Body.(*hclsyntax.Body).Blocks {
-		attrs := block.Body.Attributes
-		if declared != nil && (block.Type == "unit" || block.Type == "stack") {
-			attribute := attrs["path"]
-			if attribute == nil || attrs["no_dot_terragrunt_stack"] != nil {
-				return errors.New("stack requires a literal path under .terragrunt-stack")
-			}
-			v, d := attribute.Expr.Value(nil)
-			if d.HasErrors() || v.IsNull() || v.Type() != cty.String || !validPath(v.AsString()) || v.AsString() == "." {
-				return errors.New("unsafe stack generation path")
-			}
-			path := filepath.Join(filepath.Dir(name), ".terragrunt-stack", v.AsString())
-			if _, ok := declared[path]; ok {
-				return fmt.Errorf("duplicate stack path %q", path)
-			}
-			declared[path] = block.Type
-		}
-		if block.Type != "dependency" || attrs["mock_outputs"] == nil {
+		if block.Type != "unit" && block.Type != "stack" {
 			continue
 		}
-		allowed := attrs["mock_outputs_allowed_terraform_commands"]
-		if allowed == nil || attrs["skip_outputs"] != nil || attrs["mock_outputs_merge_strategy_with_state"] != nil || attrs["mock_outputs_merge_with_state"] != nil {
-			return fmt.Errorf("restrict mock_outputs in %q to plan and enable real output reads", name)
+		attribute := block.Body.Attributes["path"]
+		if attribute == nil || block.Body.Attributes["no_dot_terragrunt_stack"] != nil {
+			return errors.New("stack requires a literal path under .terragrunt-stack")
 		}
-		commands, d := allowed.Expr.Value(nil)
-		if d.HasErrors() || commands.IsNull() || !commands.Type().IsTupleType() || commands.LengthInt() == 0 {
-			return fmt.Errorf("cannot verify mock_outputs restrictions in %q", name)
+		v, d := attribute.Expr.Value(nil)
+		if d.HasErrors() || v.IsNull() || v.Type() != cty.String || !validPath(v.AsString()) || v.AsString() == "." {
+			return errors.New("unsafe stack generation path")
 		}
-		for _, command := range commands.AsValueSlice() {
-			if command.IsNull() || command.Type() != cty.String || !slices.Contains([]string{"plan", "validate"}, command.AsString()) {
-				return fmt.Errorf("unsafe mock_outputs command in %q", name)
-			}
+		path := filepath.Join(filepath.Dir(name), ".terragrunt-stack", v.AsString())
+		if _, ok := declared[path]; ok {
+			return fmt.Errorf("duplicate stack path %q", path)
 		}
-		if u != nil {
-			// A dynamic producer may be previewed, but cannot prove a binary
-			// was built from live outputs.
-			source := ""
-			if path := attrs["config_path"]; path != nil {
-				if value, d := path.Expr.Value(nil); !d.HasErrors() && !value.IsNull() && value.Type() == cty.String && !filepath.IsAbs(value.AsString()) {
-					source = filepath.Join(u.Path, value.AsString())
-				}
-			}
-			u.MockSources = append(u.MockSources, source)
+		declared[path] = block.Type
+	}
+	return nil
+}
+
+// addDependencies records which outputs feed the unit.
+func (c Config) addDependencies(u *unit) error {
+	dir, err := filepath.Rel(c.RepoDir, filepath.Join(c.Dir, u.Path))
+	if err != nil {
+		return err
+	}
+	dependencies, err := terragrunt.UnitDependencies(c.RepoDir, filepath.ToSlash(dir))
+	if err != nil {
+		return err
+	}
+	for _, d := range dependencies {
+		switch {
+		case d.SkipOutputs:
+		case d.Dir != "":
+			u.Producers = append(u.Producers, d.Dir)
+		default:
+			u.Computed = append(u.Computed, d.File)
+			u.MocksUnknown = u.MocksUnknown || d.Mocks
 		}
 	}
+	slices.Sort(u.Producers)
+	u.Producers = slices.Compact(u.Producers)
 	return nil
 }
 
@@ -187,7 +188,7 @@ func (c Config) generated(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	declared := map[string]string{}
-	if err = validateHCL(src, "terragrunt.stack.hcl", declared, nil); err != nil {
+	if err = declareStack(src, "terragrunt.stack.hcl", declared); err != nil {
 		return nil, err
 	}
 	root := filepath.Join(c.Dir, ".terragrunt-stack")
@@ -217,7 +218,7 @@ func (c Config) generated(ctx context.Context) ([]string, error) {
 				if err != nil {
 					return err
 				}
-				return validateHCL(src, name, declared, nil)
+				return declareStack(src, name, declared)
 			}
 			paths = append(paths, rel)
 		}
@@ -282,7 +283,7 @@ func (c Config) addedUnits(ctx context.Context, paths []string) (map[string]bool
 	}
 	declared := map[string]string{}
 	if exists {
-		if err := validateHCL(src, file, declared, nil); err != nil {
+		if err := declareStack(src, file, declared); err != nil {
 			return nil, fmt.Errorf("reading base stack: %w", err)
 		}
 	}
@@ -336,7 +337,7 @@ func (c Config) scope(ctx context.Context, action string) ([]unit, error) {
 			return nil, err
 		}
 		u := unit{Path: path}
-		if err = validateHCL(src, name, nil, &u); err != nil {
+		if err = c.addDependencies(&u); err != nil {
 			return nil, err
 		}
 		digest := sha256.New()
@@ -371,16 +372,10 @@ func (c Config) scope(ctx context.Context, action string) ([]unit, error) {
 		return nil, err
 	}
 	for i := range units {
-		input := inputs[units[i].Path]
-		units[i].Input = input.Input
-		units[i].Added = added[units[i].Path]
-		units[i].MockSources = input.MockSources
+		u := inputs[units[i].Path]
+		u.Added = added[u.Path]
+		u.Dependencies = units[i].Dependencies
+		units[i] = u
 	}
 	return units, nil
-}
-
-// Count expands an authorized stack before Atlantis schedules any plans.
-func (c Config) Count(ctx context.Context) (int, error) {
-	units, err := c.scope(ctx, "plan")
-	return len(units), err
 }

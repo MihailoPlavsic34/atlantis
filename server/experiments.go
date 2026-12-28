@@ -38,9 +38,6 @@ func (c UserConfig) ValidateExperiments() error {
 		if c.TerragruntAutoplanLimit < 1 {
 			return fmt.Errorf("terragrunt-autoplan-limit must be positive, see %s", ExperimentsDocumentationURL)
 		}
-		if c.TerragruntCacheMaxMiB < 1 || c.TerragruntCacheMaxMiB > 1<<30 {
-			return fmt.Errorf("terragrunt-cache-max-mib must be between 1 and %d, see %s", 1<<30, ExperimentsDocumentationURL)
-		}
 	}
 	drift := slices.Contains(c.Experiments, driftExperiment)
 	for _, setting := range []struct {

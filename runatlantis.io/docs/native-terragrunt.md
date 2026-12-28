@@ -15,7 +15,7 @@ export ATLANTIS_EXPERIMENTS=terragrunt
 export ATLANTIS_TERRAGRUNT_AUTOPLAN_LIMIT=100
 ```
 
-Keep autodiscovery enabled and use the built-in workflow. An explicit project keeps its configured workflow. To compare existing projects with discovery before migrating, run the following command against a local Git checkout.
+Discovery follows [`autodiscover.mode`](repo-level-atlantis-yaml.md#autodiscovery-config). With the default `auto` mode, Atlantis discovers units only when `atlantis.yaml` lists no projects. Set the mode to `enabled` to discover the remaining units alongside listed projects. Discovered units use the built-in workflow. An explicit project keeps its configured workflow. To compare existing projects with discovery before migrating, run the following command against a local Git checkout.
 
 ```sh
 atlantis terragrunt-compare . atlantis.yaml
@@ -32,7 +32,7 @@ Pin an exact release in `.terragrunt-version`. The server fallback is `1.2.4`. T
 - For files a module reads outside the unit, use [`mark_as_read()`](https://docs.terragrunt.com/reference/hcl/functions/mark_as_read/) in `locals` or keep existing `extra_atlantis_dependencies` paths and globs. Discovery can miss computed paths. Check the planned projects before applying.
 - Atlantis adds direct dependents by default. Set `ATLANTIS_TERRAGRUNT_CASCADE_DEPENDENCIES=true` to include transitive dependents. Automatic planning stops above 100 units by default. Review the selection and plan a smaller scope manually if needed.
 
-The discovery cache has an estimated memory budget of 512 MiB per server. See [server configuration](server-configuration.md#terragrunt-autoplan-limit) for cache, mirror, version and planning settings.
+See [server configuration](server-configuration.md#terragrunt-autoplan-limit) for mirror, version and planning settings.
 
 ## Review a stack plan
 
@@ -41,9 +41,9 @@ Suppose a change adds a network and an application that needs its ID. Atlantis c
 | Review | What happens on apply |
 | --- | --- |
 | First-creation preview for eligible new members | Atlantis runs the selected members in dependency order. The application receives the real network ID. |
-| Saved plan for an existing member or standalone unit | Atlantis applies the reviewed binary for that unit. |
+| Saved plan for an existing member or standalone unit | Atlantis applies the reviewed binary for that unit. If a dependency's outputs changed since the plan, it stops and asks for a new plan. |
 
-If the ID is unavailable at plan time, configure a [dependency mock](https://docs.terragrunt.com/reference/hcl/blocks/dependency/) restricted to `plan`. A missing required output fails planning. Fix the mock and replan. Atlantis never creates the network to repair a failed preview.
+If the ID is unavailable at plan time, configure a [dependency mock](https://docs.terragrunt.com/reference/hcl/blocks/dependency/) restricted to `plan`. Atlantis checks this restriction in the unit and in every file it includes or reads with `read_terragrunt_config`. An include path that only Terragrunt can compute fails the plan. A missing required output fails planning. Fix the mock and replan. Atlantis never creates the network to repair a failed preview.
 
 **A first-creation preview can differ from the apply.** Conftest evaluates each selected member's plan and may see mock values. A renamed path may already have infrastructure. A path still looks new after an apply until the change merges. To require a saved binary for every unit, set `ATLANTIS_TERRAGRUNT_BOOTSTRAP=false` and stage dependent changes across pull requests when necessary.
 
@@ -64,7 +64,7 @@ Generated stack paths must be literal. Native projects use the built-in init, pl
 
 Track progress in [#7152](https://github.com/runatlantis/atlantis/issues/7152). These tests provide initial evidence for review.
 
-- [ ] Verify file selection, dependency ordering and plan limits on representative repositories with the [discovery and snapshot tests](https://github.com/runatlantis/atlantis/blob/main/server/events/terragrunt_integration_internal_test.go).
+- [ ] Verify file selection, dependency ordering and plan limits on representative repositories with the [discovery and workflow tests](https://github.com/runatlantis/atlantis/blob/main/server/events/terragrunt_internal_test.go).
 - [ ] Verify first creation, stale plan rejection and recovery after partial failure with the [runner tests](https://github.com/runatlantis/atlantis/blob/main/server/core/terragrunt/runner/runner_test.go) and real Terragrunt releases.
 - [ ] Review signature verification, cache integrity and offline use against the [installer tests](https://github.com/runatlantis/atlantis/blob/main/server/core/terragrunt/tools/install_internal_test.go).
 - [ ] Exercise enablement, failed startup and rollback with pending plans. Extend the [configuration tests](https://github.com/runatlantis/atlantis/blob/main/cmd/terragrunt_internal_test.go) with upgrade evidence before graduation.

@@ -6,363 +6,417 @@ package runner_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/runatlantis/atlantis/server/core/terragrunt/runner"
+	"github.com/runatlantis/atlantis/server/core/terragrunt/terragrunttest"
 	. "github.com/runatlantis/atlantis/testing"
 )
 
-type simulation struct {
-	jsonDir                  string
-	missingJSON, invalidJSON bool
-	outputs                  string
+const readsNetwork = `dependency "network" {
+  config_path = "../network"
+}`
+
+const mocksNetwork = `dependency "network" {
+  config_path = "../network"
+  mock_outputs = { id = "fake" }
+  mock_outputs_allowed_terraform_commands = ["plan"]
+}`
+
+// project is one Atlantis project in a temporary repository. Units are new in
+// the pull request unless existing() marks them as present on the base branch.
+type project struct {
 	runner.Config
-	file               string
-	base               map[string]string
-	baseErr            error
-	apply              []string
-	fail, extra        bool
-	cache, disableAuto string
+	t        *testing.T
+	cli      *terragrunttest.CLI
+	planFile string
+	base     map[string]string
+	baseErr  error
 }
 
-func setup(t *testing.T, paths ...string) *simulation {
+func newProject(t *testing.T, files map[string]string) *project {
 	root := t.TempDir()
-	s := &simulation{Config: runner.Config{
-		RepoDir: root, Dir: root, Workspace: "default", Head: "123", Binary: "/test/terragrunt", Version: "1.2.0", Engine: "terraform", EngineVersion: "1.11.0", EnginePath: "/test/terraform", ProviderCache: true, Bootstrap: true, Members: paths, Env: map[string]string{"TG_FILTER": "*", "TG_TF_PATH": "wrong", "TF_CLI_ARGS_apply": "unsafe", "TG_PROVIDER_CACHE": "", "TF_PLUGIN_CACHE_DIR": "", "TG_NO_AUTO_PROVIDER_CACHE_DIR": ""},
-	}, file: filepath.Join(t.TempDir(), "default.tfplan"), base: map[string]string{}}
-	s.BaseFile = func(_ context.Context, path string) (bool, []byte, error) {
-		data, found := s.base[path]
-		return found, []byte(data), s.baseErr
+	terragrunttest.Write(t, root, files)
+	p := &project{t: t, cli: terragrunttest.New(t, root), planFile: filepath.Join(t.TempDir(), "default.tfplan"), base: map[string]string{}}
+	p.Config = runner.Config{
+		RepoDir: root, Dir: root, Workspace: "default", Head: "abc", Bootstrap: true,
+		Binary: "/test/terragrunt", Version: "1.2.0",
+		EnginePath: "/test/terraform", Engine: "terraform", EngineVersion: "1.11.0",
+		Exec: p.cli.Exec,
+		BaseFile: func(_ context.Context, path string) (bool, []byte, error) {
+			data, found := p.base[path]
+			return found, []byte(data), p.baseErr
+		},
 	}
-	if len(paths) == 0 {
-		paths = []string{"."}
-	}
-	for _, p := range paths {
-		dir := filepath.Join(root, p)
-		Ok(t, os.MkdirAll(dir, 0700))
-		Ok(t, os.WriteFile(filepath.Join(dir, "terragrunt.hcl"), nil, 0600))
-	}
-	s.Exec = func(ctx context.Context, dir, binary string, args []string, env map[string]string) (string, string, error) {
-		Equals(t, s.Binary, binary)
-		Equals(t, s.EnginePath, env["TG_TF_PATH"])
-		Equals(t, "", env["TG_FILTER"])
-		Equals(t, "", env["TF_CLI_ARGS_apply"])
-		Equals(t, "true", env["TG_NON_INTERACTIVE"])
-		Equals(t, s.Workspace, env["TF_WORKSPACE"])
-		s.cache, s.disableAuto = env["TG_PROVIDER_CACHE"], env["TG_NO_AUTO_PROVIDER_CACHE_DIR"]
-		path, err := filepath.Rel(root, dir)
-		Ok(t, err)
-		var selected []string
-		for i, a := range args {
-			if a == "--filter" {
-				selected = append(selected, strings.TrimSuffix(strings.TrimPrefix(args[i+1], "./"), " | type=unit"))
-			}
-		}
-		if args[0] == "stack" {
-			dir := filepath.Join(root, ".terragrunt-stack", "one")
-			Ok(t, os.MkdirAll(dir, 0700))
-			Ok(t, os.WriteFile(filepath.Join(dir, "terragrunt.hcl"), nil, 0600))
-			return "", "", nil
-		}
-		if args[0] == "find" {
-			if s.extra {
-				selected = append(selected, "unexpected")
-			}
-			var units []map[string]string
-			for _, p := range selected {
-				units = append(units, map[string]string{"path": p, "type": "unit"})
-			}
-			data, err := json.Marshal(units)
-			return string(data), "", err
-		}
-		op := args[slices.Index(args, "--")+1]
-		last := args[len(args)-1]
-		switch op {
-		case "output":
-			return s.outputs, "", nil
-		case "state":
-			return "", "", fmt.Errorf("unexpected state inspection: %v", args)
-		case "plan":
-			if i := slices.Index(args, "--json-out-dir"); i >= 0 {
-				Assert(t, slices.Contains(args, "--out-dir"), "preview binaries must use a temporary directory")
-				s.jsonDir = args[i+1]
-				for n, member := range selected {
-					if s.missingJSON && n == 1 {
-						continue
-					}
-					dir := filepath.Join(s.jsonDir, member)
-					Ok(t, os.MkdirAll(dir, 0700))
-					data := `{"format_version":"1.0","planned_values":{},"member":"` + member + `"}`
-					if s.invalidJSON {
-						data = `{"format_version":"1.0","values":{}}`
-					}
-					Ok(t, os.WriteFile(filepath.Join(dir, "tfplan.json"), []byte(data), 0600))
-				}
-			}
-			if s.fail {
-				return "", "dependency has no outputs: private-state", errors.New("bad plan")
-			}
-			if !slices.Contains(args, "--all") {
-				file := strings.TrimPrefix(last, "-out=")
-				Assert(t, filepath.IsAbs(file), "plan path must be absolute")
-				Ok(t, os.WriteFile(file, []byte("reviewed:"+path), 0600))
-			}
-			return "Plan: 1 to add, 0 to change, 0 to destroy.", "", nil
-		case "apply", "show":
-			if slices.Contains(args, "--all") {
-				s.apply = append(s.apply, "fresh:"+strings.Join(selected, ","))
-			} else {
-				data, err := os.ReadFile(last)
-				Ok(t, err)
-				Equals(t, "reviewed:"+path, string(data))
-				if op == "show" {
-					return `{"format_version":"1.0","planned_values":{}}`, "", nil
-				}
-				s.apply = append(s.apply, "saved:"+path)
-			}
-			if s.fail {
-				return "", "", errors.New("lost contact")
-			}
-			return "ok", "", nil
-		}
-		t.Fatalf("unexpected command %v", args)
-		return "", "", nil
-	}
-	return s
+	return p
 }
 
-func TestSavedPlan(t *testing.T) {
-	s := setup(t)
-	s.base["terragrunt.hcl"] = ""
-	out, err := s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	Assert(t, !strings.Contains(out, "private-state"), "state leaked")
-	Equals(t, "true", s.cache)
-	inputs, err := s.Show(t.Context(), s.file)
-	Ok(t, err)
-	Equals(t, []string{`{"format_version":"1.0","planned_values":{}}`}, inputs)
-	_, err = s.Apply(t.Context(), s.file)
-	Ok(t, err)
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil, "replayed")
-	Equals(t, []string{"saved:."}, s.apply)
+// existingUnit is a single unit at the repository root that is already on the
+// base branch, so it always gets a saved plan.
+func existingUnit(t *testing.T) *project {
+	return newProject(t, map[string]string{"terragrunt.hcl": ""}).existing(".")
 }
 
-func TestMixedStack(t *testing.T) {
-	s := setup(t, "existing", "db", "service")
-	s.PolicyCheck = true
-	s.base["existing/terragrunt.hcl"] = ""
-	out, err := s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	Assert(t, strings.Contains(out, "db, service"), "missing fresh scope")
-	inputs, err := s.Show(t.Context(), s.file)
-	Ok(t, err)
-	Equals(t, 3, len(inputs))
-	Assert(t, strings.Contains(inputs[1], "db") && strings.Contains(inputs[2], "service"), "missing member inputs")
-	_, err = os.Stat(s.jsonDir)
-	Assert(t, os.IsNotExist(err), "retained a preview file")
-	_, err = s.Apply(t.Context(), s.file)
-	Ok(t, err)
-	Equals(t, []string{"saved:existing", "fresh:db,service"}, s.apply)
+// networkAndApp has two units in one project. The app depends on the network.
+func networkAndApp(t *testing.T, app string) *project {
+	p := newProject(t, map[string]string{"network/terragrunt.hcl": "", "app/terragrunt.hcl": app})
+	p.Members = []string{"network", "app"}
+	p.cli.Dependencies["app"] = []string{"network"}
+	return p
 }
 
-func TestPreviewRequiresAllPolicyInputs(t *testing.T) {
-	for _, invalid := range []bool{false, true} {
-		s := setup(t, "a", "b")
-		s.PolicyCheck, s.missingJSON, s.invalidJSON = true, !invalid, invalid
-		_, err := s.Plan(t.Context(), s.file)
-		Assert(t, err != nil, "accepted missing JSON or state in place of a plan")
-		_, err = os.Stat(s.file)
-		Assert(t, os.IsNotExist(err), "wrote a plan without policy inputs")
+func (p *project) existing(units ...string) *project {
+	for _, unit := range units {
+		p.base[filepath.Join(unit, "terragrunt.hcl")] = ""
 	}
+	return p
 }
 
-func TestPreflight(t *testing.T) {
-	for _, test := range []string{"base unavailable", "merged unit", "disabled", "head", "tools", "extra", "missing", "invalid", "cancelled", "failed replan"} {
-		t.Run(test, func(t *testing.T) {
-			s := setup(t, "existing", "new")
-			s.base["existing/terragrunt.hcl"] = ""
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			_, err := s.Plan(ctx, s.file)
-			Ok(t, err)
-			switch test {
-			case "base unavailable":
-				s.baseErr = errors.New("cannot read base ref")
-			case "merged unit":
-				s.base["new/terragrunt.hcl"] = ""
-			case "disabled":
-				s.Bootstrap = false
-			case "head":
-				s.Head = "456"
-			case "tools":
-				s.EngineVersion = "1.12.0"
-			case "extra":
-				s.extra = true
-			case "missing":
-				Ok(t, os.Remove(s.file))
-			case "invalid":
-				Ok(t, os.WriteFile(s.file, []byte("{}"), 0600))
-			case "cancelled":
-				cancel()
-			case "failed replan":
-				s.fail = true
-				_, err = s.Plan(ctx, s.file)
-				Assert(t, err != nil && strings.Contains(err.Error(), "mock_outputs"), "expected mock guidance")
-				s.fail = false
-			}
-			out, err := s.Apply(ctx, s.file)
-			Assert(t, err != nil, "expected rejection")
-			Assert(t, !strings.Contains(out+err.Error(), "private-state"), "state leaked")
-			Equals(t, 0, len(s.apply))
+func (p *project) plan() (string, error)  { return p.Plan(p.t.Context(), p.planFile) }
+func (p *project) apply() (string, error) { return p.Apply(p.t.Context(), p.planFile) }
+
+func (p *project) mustPlan() string {
+	p.t.Helper()
+	out, err := p.plan()
+	Ok(p.t, err)
+	return out
+}
+
+func (p *project) mustApply() {
+	p.t.Helper()
+	_, err := p.apply()
+	Ok(p.t, err)
+}
+
+func (p *project) applyFails(want string) {
+	p.t.Helper()
+	_, err := p.apply()
+	ErrContains(p.t, want, err)
+}
+
+func (p *project) planFails(want string) {
+	p.t.Helper()
+	_, err := p.plan()
+	ErrContains(p.t, want, err)
+	_, err = os.Stat(p.planFile)
+	Assert(p.t, os.IsNotExist(err), "a failed plan must not leave a plan file")
+}
+
+func TestExistingUnitAppliesItsSavedPlanOnce(t *testing.T) {
+	p := existingUnit(t)
+	p.mustPlan()
+	p.mustApply()
+	Equals(t, []string{"saved ."}, p.cli.Applied)
+
+	p.applyFails("no such file")
+	Equals(t, []string{"saved ."}, p.cli.Applied)
+}
+
+func TestNewUnitsApplyTogetherAfterSavedPlans(t *testing.T) {
+	p := newProject(t, map[string]string{"old/terragrunt.hcl": "", "db/terragrunt.hcl": "", "web/terragrunt.hcl": ""}).existing("old")
+	p.Members = []string{"old", "db", "web"}
+	out := p.mustPlan()
+	Assert(t, strings.Contains(out, "First creation preview for db, web"), "got %q", out)
+	p.mustApply()
+	Equals(t, []string{"saved old", "fresh db", "fresh web"}, p.cli.Applied)
+}
+
+func TestBootstrapDisabledSavesNewUnits(t *testing.T) {
+	p := newProject(t, map[string]string{"terragrunt.hcl": ""})
+	p.Bootstrap = false
+	p.mustPlan()
+	p.mustApply()
+	Equals(t, []string{"saved ."}, p.cli.Applied)
+}
+
+func TestSavedPlanCannotDependOnNewUnit(t *testing.T) {
+	networkAndApp(t, readsNetwork).existing("app").planFails("needs real outputs")
+}
+
+func TestPolicyInputsCoverEveryMember(t *testing.T) {
+	p := newProject(t, map[string]string{"old/terragrunt.hcl": "", "new/terragrunt.hcl": ""}).existing("old")
+	p.Members, p.PolicyCheck = []string{"old", "new"}, true
+	p.mustPlan()
+	inputs, err := p.Show(t.Context(), p.planFile)
+	Ok(t, err)
+	Equals(t, []string{
+		`{"format_version":"1.0","planned_values":{},"label":"saved old"}`,
+		`{"format_version":"1.0","planned_values":{},"label":"preview new"}`,
+	}, inputs)
+}
+
+func TestPreviewNeedsPolicyInputs(t *testing.T) {
+	for name, doc := range map[string]string{
+		"missing":                "",
+		"state in place of plan": `{"format_version":"1.0","values":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProject(t, map[string]string{"a/terragrunt.hcl": "", "b/terragrunt.hcl": ""})
+			p.Members, p.PolicyCheck = []string{"a", "b"}, true
+			p.cli.PolicyJSON["b"] = doc
+			p.planFails(`"b"`)
 		})
 	}
 }
 
-func TestUncertainApply(t *testing.T) {
-	s := setup(t, "new")
-	_, err := s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	s.fail = true
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil, "expected lost contact")
-	s.fail = false
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil, "replayed failed batch")
-	Equals(t, []string{"fresh:new"}, s.apply)
-}
-
-func TestSelectedMembersBoundToReview(t *testing.T) {
-	s := setup(t)
-	s.Stack = true
-	s.Members = []string{".terragrunt-stack/one"}
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, "terragrunt.stack.hcl"), []byte(`unit "one" {path="one"}
-unit "two" {path="two"}`), 0600))
-	two := filepath.Join(s.Dir, ".terragrunt-stack", "two")
-	Ok(t, os.MkdirAll(two, 0700))
-	Ok(t, os.WriteFile(filepath.Join(two, "terragrunt.hcl"), nil, 0600))
-	_, err := s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	s.Members = nil
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil && strings.Contains(err.Error(), "hash"), "accepted an unbound partial selection")
-	data, err := os.ReadFile(s.file)
-	Ok(t, err)
-	s.ExpectedHash = fmt.Sprintf("%x", sha256.Sum256(data))
-	tampered := strings.ReplaceAll(string(data), ".terragrunt-stack/one", ".terragrunt-stack/two")
-	root, err := os.OpenRoot(filepath.Dir(s.file))
-	Ok(t, err)
-	defer root.Close()
-	Ok(t, root.WriteFile(filepath.Base(s.file), []byte(tampered), 0600))
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil && strings.Contains(err.Error(), "changed since review"), "accepted a different member")
-	Equals(t, 0, len(s.apply))
-}
-
-func TestGeneratedStack(t *testing.T) {
-	s := setup(t)
-	s.Stack = true
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, "terragrunt.stack.hcl"), []byte(`unit "one" {path="one"}`), 0600))
-	count, err := s.Count(t.Context())
-	Ok(t, err)
-	Equals(t, 1, count)
-	_, err = s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, ".terragrunt-stack", "one", "terragrunt.values.hcl"), []byte("changed=true"), 0600))
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil, "accepted changed values")
-	Equals(t, 0, len(s.apply))
-}
-
-func TestLimitAndScope(t *testing.T) {
-	s := setup(t, "one", "two")
-	s.Limit = 1
-	_, err := s.Plan(t.Context(), s.file)
-	Assert(t, err != nil, "limit ignored")
-	s.Limit = 0
-	for _, input := range []string{"../outside", "one/**", "one | !two", "one...", "/tmp"} {
-		s.Members = []string{input}
-		_, err = s.Plan(t.Context(), s.file)
-		Assert(t, err != nil, "accepted unsafe path")
+func TestApplyRequiresTheReviewedInputs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*project)
+		want   string
+	}{
+		"base branch unreadable": {func(p *project) { p.baseErr = errors.New("no base ref") }, "no base ref"},
+		"new unit merged":        {func(p *project) { p.existing("new") }, "replan required"},
+		"bootstrap disabled":     {func(p *project) { p.Bootstrap = false }, "replan required"},
+		"new commit":             {func(p *project) { p.Head = "def" }, "replan required"},
+		"new engine version":     {func(p *project) { p.EngineVersion = "1.12.0" }, "replan required"},
+		"unexpected member":      {func(p *project) { p.cli.ExtraMember = "other" }, "does not match"},
+		"plan file missing":      {func(p *project) { Ok(p.t, os.Remove(p.planFile)) }, "no such file"},
+		"plan file corrupt":      {func(p *project) { Ok(p.t, os.WriteFile(p.planFile, []byte("{}"), 0o600)) }, "replan required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProject(t, map[string]string{"old/terragrunt.hcl": "", "new/terragrunt.hcl": ""}).existing("old")
+			p.Members = []string{"old", "new"}
+			p.mustPlan()
+			tc.change(p)
+			p.applyFails(tc.want)
+			Equals(t, 0, len(p.cli.Applied))
+		})
 	}
-	s.Members = []string{"one"}
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, "one", "terragrunt.hcl"), []byte(`dependency "db" { mock_outputs = {id="fake"} }`), 0600))
-	_, err = s.Plan(t.Context(), s.file)
-	Assert(t, err != nil, "accepted unrestricted mocks")
 }
 
-func TestCacheAndBootstrapSettings(t *testing.T) {
-	s := setup(t)
-	s.Bootstrap = false
-	s.Engine = "opentofu"
-	s.EngineVersion = "1.10.0"
-	_, err := s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	Equals(t, "", s.cache)
-	Equals(t, "", s.disableAuto)
-	s.ProviderCache = false
-	_, err = s.Apply(t.Context(), s.file)
-	Ok(t, err)
-	Equals(t, "true", s.disableAuto)
-	Equals(t, []string{"saved:."}, s.apply)
+func TestFailedReplanDiscardsTheOldPlan(t *testing.T) {
+	p := existingUnit(t)
+	p.mustPlan()
+	p.cli.PlanError = "Error: broken"
+	p.planFails("Error: broken")
 }
 
-func TestMemberAuthorization(t *testing.T) {
-	s := setup(t, "one", "two")
-	_, err := s.Plan(t.Context(), s.file)
+func TestCanceledApplyStartsNothing(t *testing.T) {
+	p := existingUnit(t)
+	p.mustPlan()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := p.Apply(ctx, p.planFile)
+	Assert(t, errors.Is(err, context.Canceled), "got %v", err)
+	Equals(t, 0, len(p.cli.Applied))
+}
+
+func TestFailedApplyCannotBeRetried(t *testing.T) {
+	p := newProject(t, map[string]string{"new/terragrunt.hcl": ""})
+	p.Members = []string{"new"}
+	p.mustPlan()
+	p.cli.ApplyError = "Error: lost contact"
+	out, err := p.apply()
+	ErrContains(t, "Error: lost contact", err)
+	Assert(t, strings.Contains(out, "partial output"), "a partial apply must stay visible, got %q", out)
+
+	p.cli.ApplyError = ""
+	p.applyFails("no such file")
+	Equals(t, []string{"fresh new"}, p.cli.Applied)
+}
+
+func TestErrorsIncludeTerragruntDiagnostics(t *testing.T) {
+	p := existingUnit(t)
+	p.cli.PlanError = `Error: unsupported argument in resource "x" "credentials"`
+	p.planFails(p.cli.PlanError)
+
+	p.cli.PlanError = "../network is a dependency of ./terragrunt.hcl but detected no outputs"
+	p.planFails(p.cli.PlanError)
+	p.planFails("add mock_outputs restricted to plan")
+}
+
+func TestMocksMustBeRestrictedToPlan(t *testing.T) {
+	unrestricted := strings.Replace(mocksNetwork, `["plan"]`, `["plan", "apply"]`, 1)
+	unset := `dependency "network" {
+  config_path  = "../network"
+  mock_outputs = { id = "fake" }
+}`
+	for name, tc := range map[string]struct{ app, shared, want string }{
+		"plan only":             {app: mocksNetwork},
+		"plan only in include":  {app: `include "shared" { path = "../shared.hcl" }`, shared: mocksNetwork},
+		"unset":                 {app: unset, want: "app/terragrunt.hcl"},
+		"apply allowed":         {app: unrestricted, want: "app/terragrunt.hcl"},
+		"unset in include":      {app: `include "shared" { path = "../shared.hcl" }`, shared: unset, want: "shared.hcl"},
+		"unset in found parent": {app: `include "shared" { path = find_in_parent_folders("shared.hcl") }`, shared: unset, want: "shared.hcl"},
+		"unset in read config":  {app: `locals { shared = read_terragrunt_config("../shared.hcl") }`, shared: unset, want: "shared.hcl"},
+		"computed include":      {app: `include "shared" { path = get_env("SHARED") }`, want: "include path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := networkAndApp(t, tc.app)
+			terragrunttest.Write(t, p.RepoDir, map[string]string{"shared.hcl": tc.shared})
+			if tc.want == "" {
+				p.mustPlan()
+				return
+			}
+			p.planFails(tc.want)
+			Equals(t, 0, len(p.cli.Commands))
+		})
+	}
+}
+
+func TestSharedJSONConfiguration(t *testing.T) {
+	const app = `locals { shared = read_terragrunt_config("../shared.hcl.json") }`
+	p := networkAndApp(t, app)
+	terragrunttest.Write(t, p.RepoDir, map[string]string{"shared.hcl.json": `{"locals": {"region": "eu"}}`})
+	p.mustPlan()
+
+	terragrunttest.Write(t, p.RepoDir, map[string]string{"shared.hcl.json": `{"dependency": {"network": {"config_path": "../network", "mock_outputs": {}}}}`})
+	p.planFails("shared.hcl.json")
+}
+
+func TestSavedPlanNeedsLiveOutputs(t *testing.T) {
+	p := networkAndApp(t, mocksNetwork).existing("network", "app")
+	p.cli.Outputs["network"] = "{}"
+	p.planFails("real outputs")
+}
+
+// The app is its own Atlantis project, as Atlantis discovers it outside a stack.
+func TestChangedProducerOutputsRequireReplan(t *testing.T) {
+	for name, app := range map[string]string{
+		"dependency":            readsNetwork,
+		"dependency with mocks": mocksNetwork,
+		"dependency in include": `include "shared" { path = "../shared.hcl" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := networkAndApp(t, app).existing("network", "app")
+			terragrunttest.Write(t, p.RepoDir, map[string]string{"shared.hcl": readsNetwork})
+			p.Dir, p.Members = filepath.Join(p.RepoDir, "app"), nil
+			p.cli.Outputs["network"] = `{"id":{"value":"v1"}}`
+			p.mustPlan()
+			p.cli.Outputs["network"] = `{"id":{"value":"v2"}}`
+			p.applyFails("dependency outputs changed")
+			Equals(t, 0, len(p.cli.Applied))
+		})
+	}
+}
+
+func TestApplyStopsWhenAnEarlierMemberChangesOutputs(t *testing.T) {
+	p := networkAndApp(t, readsNetwork).existing("network", "app")
+	p.mustPlan()
+	p.cli.OnApply = func(string) { p.cli.Outputs["network"] = `{"id":{"value":"changed"}}` }
+	p.applyFails("dependency outputs changed")
+	Equals(t, []string{"saved network"}, p.cli.Applied)
+}
+
+func TestUnresolvedDependencyPathWarns(t *testing.T) {
+	p := networkAndApp(t, `dependency "network" { config_path = get_env("NETWORK") }`).existing("network", "app")
+	out := p.mustPlan()
+	Assert(t, strings.Contains(out, "cannot resolve a dependency path in app/terragrunt.hcl"), "got %q", out)
+}
+
+// newStack returns an explicit stack that generates the named units.
+func newStack(t *testing.T, units ...string) *project {
+	var stack strings.Builder
+	p := newProject(t, nil)
+	p.Stack = true
+	for _, unit := range units {
+		fmt.Fprintf(&stack, "unit %q { path = %q }\n", unit, unit)
+		p.cli.Generated[".terragrunt-stack/"+unit+"/terragrunt.hcl"] = ""
+	}
+	terragrunttest.Write(t, p.Dir, map[string]string{"terragrunt.stack.hcl": stack.String()})
+	return p
+}
+
+func TestPartialStackSelectionIsBoundToTheReview(t *testing.T) {
+	p := newStack(t, "one", "two")
+	p.Members = []string{".terragrunt-stack/one"}
+	p.mustPlan()
+	p.Members = nil // An apply does not repeat the selection.
+	p.applyFails("missing Terragrunt selection hash")
+
+	reviewed, err := os.ReadFile(p.planFile)
 	Ok(t, err)
-	denied := errors.New("access revoked")
-	s.ValidateMember = func(path string) error {
+	p.ExpectedHash = fmt.Sprintf("%x", sha256.Sum256(reviewed))
+	tampered := strings.ReplaceAll(string(reviewed), "stack/one", "stack/two")
+	Ok(t, os.WriteFile(p.planFile, []byte(tampered), 0o600)) // #nosec G703 -- the path is under t.TempDir.
+	p.applyFails("changed since review")
+	Equals(t, 0, len(p.cli.Applied))
+
+	Ok(t, os.WriteFile(p.planFile, reviewed, 0o600)) // #nosec G703 -- the path is under t.TempDir.
+	p.mustApply()
+	Equals(t, []string{"fresh .terragrunt-stack/one"}, p.cli.Applied)
+}
+
+func TestChangedStackValuesRequireReplan(t *testing.T) {
+	p := newStack(t, "one")
+	p.mustPlan()
+	p.cli.Generated[".terragrunt-stack/one/terragrunt.values.hcl"] = "changed = true"
+	p.applyFails("replan required")
+	Equals(t, 0, len(p.cli.Applied))
+}
+
+func TestStackRejectsUndeclaredUnits(t *testing.T) {
+	p := newStack(t, "one")
+	p.cli.Generated[".terragrunt-stack/stale/terragrunt.hcl"] = ""
+	p.planFails("undeclared generated unit")
+}
+
+func TestAutomaticPlanLimit(t *testing.T) {
+	p := newProject(t, map[string]string{"one/terragrunt.hcl": "", "two/terragrunt.hcl": ""})
+	p.Members, p.Limit = []string{"one", "two"}, 1
+	p.planFails("exceed automatic limit 1")
+}
+
+func TestMembersMustBeLiteralLocalPaths(t *testing.T) {
+	for _, member := range []string{"../outside", "one/**", "one | !two", "one...", "/tmp"} {
+		p := newProject(t, nil)
+		p.Members = []string{member}
+		p.planFails("invalid Terragrunt path")
+	}
+}
+
+func TestMemberAuthorizationPrecedesCommands(t *testing.T) {
+	p := newProject(t, map[string]string{"one/terragrunt.hcl": "", "two/terragrunt.hcl": ""})
+	p.Members = []string{"one", "two"}
+	p.mustPlan()
+	p.cli.Commands = nil
+	p.ValidateMember = func(path string) error {
 		if path == "two" {
-			return denied
+			return errors.New("access revoked")
 		}
 		return nil
 	}
-	s.Exec = func(context.Context, string, string, []string, map[string]string) (string, string, error) {
-		t.Fatal("started command before authorization")
-		return "", "", nil
+	p.applyFails("access revoked")
+	_, err := p.plan()
+	ErrContains(t, "access revoked", err)
+	Equals(t, 0, len(p.cli.Commands))
+}
+
+func TestEnvironmentCannotWidenTheScope(t *testing.T) {
+	p := existingUnit(t)
+	p.Env = map[string]string{"TG_FILTER": "*", "TF_CLI_ARGS_apply": "-target=x", "TG_TF_PATH": "/other/terraform", "KEEP": "yes"}
+	p.mustPlan()
+	Equals(t, "", p.cli.Env["TG_FILTER"])
+	Equals(t, "", p.cli.Env["TF_CLI_ARGS_apply"])
+	Equals(t, "/test/terraform", p.cli.Env["TG_TF_PATH"])
+	Equals(t, "default", p.cli.Env["TF_WORKSPACE"])
+	Equals(t, "yes", p.cli.Env["KEEP"])
+}
+
+// OpenTofu 1.10 has a native provider cache, which Terragrunt enables itself.
+func TestProviderCache(t *testing.T) {
+	for name, tc := range map[string]struct {
+		engine, version          string
+		enabled                  bool
+		wantServer, wantNoNative string
+	}{
+		"terraform":       {"terraform", "1.11.0", true, "true", "true"},
+		"older opentofu":  {"opentofu", "1.9.0", true, "true", "true"},
+		"native opentofu": {"opentofu", "1.10.0", true, "", ""},
+		"disabled":        {"opentofu", "1.10.0", false, "", "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := existingUnit(t)
+			p.Engine, p.EngineVersion, p.ProviderCache = tc.engine, tc.version, tc.enabled
+			p.Env = map[string]string{"TF_PLUGIN_CACHE_DIR": "", "TG_PROVIDER_CACHE": "", "TG_NO_AUTO_PROVIDER_CACHE_DIR": ""}
+			p.mustPlan()
+			Equals(t, tc.wantServer, p.cli.Env["TG_PROVIDER_CACHE"])
+			Equals(t, tc.wantNoNative, p.cli.Env["TG_NO_AUTO_PROVIDER_CACHE_DIR"])
+		})
 	}
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, errors.Is(err, denied), "member permission was ignored")
-	_, err = s.Plan(t.Context(), s.file)
-	Assert(t, errors.Is(err, denied), "member permission was ignored")
-}
-
-func TestUndeclaredGeneratedUnit(t *testing.T) {
-	s := setup(t)
-	s.Stack = true
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, "terragrunt.stack.hcl"), []byte(`unit "one" {path="one"}`), 0600))
-	stale := filepath.Join(s.Dir, ".terragrunt-stack", "stale")
-	Ok(t, os.MkdirAll(stale, 0700))
-	Ok(t, os.WriteFile(filepath.Join(stale, "terragrunt.hcl"), nil, 0600))
-	_, err := s.Plan(t.Context(), s.file)
-	Assert(t, err != nil, "included untracked stack member")
-}
-
-func TestSavedPlanRequiresRealOutputs(t *testing.T) {
-	s := setup(t, "network", "db")
-	s.base["network/terragrunt.hcl"] = ""
-	s.base["db/terragrunt.hcl"] = ""
-	Ok(t, os.WriteFile(filepath.Join(s.Dir, "db", "terragrunt.hcl"), []byte(`dependency "network" {
-  config_path = "../network"
-  mock_outputs = {id="fake"}
-  mock_outputs_allowed_terraform_commands = ["plan"]
- }`), 0600))
-	s.outputs = "{}"
-	_, err := s.Plan(t.Context(), s.file)
-	Assert(t, err != nil, "mocked saved binary accepted")
-	s.outputs = `{"id":{"value":"real-id"}}`
-	_, err = s.Plan(t.Context(), s.file)
-	Ok(t, err)
-	s.outputs = `{"id":{"value":"changed-id"}}`
-	_, err = s.Apply(t.Context(), s.file)
-	Assert(t, err != nil, "stale producer accepted")
-	Equals(t, 0, len(s.apply))
 }

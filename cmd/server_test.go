@@ -176,13 +176,12 @@ var testFlags = map[string]any{
 	EnableDriftRemediationFlag:       true,
 	EnableProfilingAPI:               false,
 
-	"terragrunt-autoplan-limit":       42,
-	"terragrunt-bootstrap":            false,
-	"terragrunt-cache-max-mib":        256,
-	"terragrunt-cascade-dependencies": true,
-	"terragrunt-mirror":               "https://mirror.example.org",
-	"terragrunt-provider-cache":       false,
-	"terragrunt-version":              "1.2.0",
+	TerragruntAutoplanLimitFlag: 42,
+	TerragruntBootstrapFlag:     false,
+	TerragruntCascadeFlag:       true,
+	TerragruntMirrorFlag:        "https://mirror.example.org",
+	TerragruntProviderCacheFlag: false,
+	TerragruntVersionFlag:       "1.2.0",
 }
 
 func TestExecute_Defaults(t *testing.T) {

@@ -151,6 +151,12 @@ const (
 	SSLCertFileFlag                  = "ssl-cert-file"
 	SSLKeyFileFlag                   = "ssl-key-file"
 	RestrictFileList                 = "restrict-file-list"
+	TerragruntAutoplanLimitFlag      = "terragrunt-autoplan-limit"
+	TerragruntBootstrapFlag          = "terragrunt-bootstrap"
+	TerragruntCascadeFlag            = "terragrunt-cascade-dependencies"
+	TerragruntMirrorFlag             = "terragrunt-mirror"
+	TerragruntProviderCacheFlag      = "terragrunt-provider-cache"
+	TerragruntVersionFlag            = "terragrunt-version"
 	TFDistributionFlag               = "tf-distribution" // deprecated for DefaultTFDistributionFlag
 	TFDownloadFlag                   = "tf-download"
 	TFDownloadURLFlag                = "tf-download-url"
@@ -230,8 +236,8 @@ var stringSliceFlags = map[string]stringSliceFlag{
 }
 
 var stringFlags = map[string]stringFlag{
-	"terragrunt-version": {description: "Default Terragrunt 1.x version for projects without a pin."},
-	"terragrunt-mirror":  {description: "Trusted HTTPS mirror for signed Terragrunt releases."},
+	TerragruntVersionFlag: {description: "Default Terragrunt 1.x version for projects without a pin."},
+	TerragruntMirrorFlag:  {description: "Trusted HTTPS mirror for signed Terragrunt releases."},
 	ADTokenFlag: {
 		description: "Azure DevOps token of API user. Can also be specified via the ATLANTIS_AZUREDEVOPS_TOKEN environment variable.",
 	},
@@ -574,9 +580,9 @@ var stringFlags = map[string]stringFlag{
 }
 
 var boolFlags = map[string]boolFlag{
-	"terragrunt-bootstrap":            {description: "Allow reviewed first creation for new Terragrunt stack units.", defaultValue: true},
-	"terragrunt-provider-cache":       {description: "Use Terragrunt provider caching.", defaultValue: true},
-	"terragrunt-cascade-dependencies": {description: "Plan transitive Terragrunt dependents."},
+	TerragruntBootstrapFlag:     {description: "Allow reviewed first creation for new Terragrunt stack units.", defaultValue: true},
+	TerragruntProviderCacheFlag: {description: "Use Terragrunt provider caching.", defaultValue: true},
+	TerragruntCascadeFlag:       {description: "Plan transitive Terragrunt dependents."},
 	AllowForkPRsFlag: {
 		description:  "Allow Atlantis to run on pull requests from forks. A security issue for public repos.",
 		defaultValue: false,
@@ -748,8 +754,7 @@ var boolFlags = map[string]boolFlag{
 	},
 }
 var intFlags = map[string]intFlag{
-	"terragrunt-autoplan-limit": {description: "Maximum number of affected Terragrunt units to plan automatically.", defaultValue: 100},
-	"terragrunt-cache-max-mib":  {description: "Process-wide discovery cache budget in MiB.", defaultValue: 512},
+	TerragruntAutoplanLimitFlag: {description: "Maximum number of affected Terragrunt units to plan automatically.", defaultValue: 100},
 	CheckoutDepthFlag: {
 		description: fmt.Sprintf("Used only if --%s=%s.", CheckoutStrategyFlag, CheckoutStrategyMerge) +
 			" How many commits to include in each of base and feature branches when cloning repository." +
@@ -1045,11 +1050,8 @@ func (s *ServerCmd) run() error {
 }
 
 func (s *ServerCmd) setDefaults(c *server.UserConfig, v *viper.Viper) {
-	if !v.IsSet("terragrunt-autoplan-limit") {
-		c.TerragruntAutoplanLimit = intFlags["terragrunt-autoplan-limit"].defaultValue
-	}
-	if !v.IsSet("terragrunt-cache-max-mib") {
-		c.TerragruntCacheMaxMiB = intFlags["terragrunt-cache-max-mib"].defaultValue
+	if !v.IsSet(TerragruntAutoplanLimitFlag) {
+		c.TerragruntAutoplanLimit = intFlags[TerragruntAutoplanLimitFlag].defaultValue
 	}
 	if c.AzureDevOpsHostname == "" {
 		c.AzureDevOpsHostname = DefaultADHostname

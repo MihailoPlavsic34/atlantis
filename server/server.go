@@ -808,7 +808,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 				}
 				return vcsClient.GetFileContent(p.Log, p.Pull.BaseRepo, p.Pull.BaseBranch, name)
 			},
-			Catalog:              terragrunt.NewCatalog(int64(userConfig.TerragruntCacheMaxMiB) << 20),
+			Catalog:              terragrunt.NewCatalog(),
 			AutoplanLimit:        userConfig.TerragruntAutoplanLimit,
 			Cascade:              userConfig.TerragruntCascade,
 			ProviderCache:        userConfig.TerragruntProviderCache,
