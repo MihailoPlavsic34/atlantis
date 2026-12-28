@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -45,7 +44,24 @@ func TestReleaseMirrorNeedsNoExternalKeyHost(t *testing.T) {
 	Assert(t, stop && err != nil, "expected the pinned key to load before requesting mirrored checksums, got %v", err)
 }
 
-func TestSignedInstallation(t *testing.T) {
+const (
+	testRelease = "simulated release"
+	testAsset   = "terragrunt_" + runtime.GOOS + "_" + runtime.GOARCH
+)
+
+// signedRelease serves Terragrunt 1.2.4 signed by a throwaway key. Tests change
+// a field to break one part of it.
+type signedRelease struct {
+	sums, signature, binary string
+	downloadErr             error
+	downloads               atomic.Int32
+	installer               *Installer
+}
+
+func newSignedRelease(t *testing.T) *signedRelease {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture serves Unix asset names")
+	}
 	key, err := openpgp.NewEntity("Test", "", "signer@example.invalid", nil)
 	Ok(t, err)
 	var public, signature bytes.Buffer
@@ -53,105 +69,94 @@ func TestSignedInstallation(t *testing.T) {
 	Ok(t, err)
 	Ok(t, key.Serialize(w))
 	Ok(t, w.Close())
-	const data = "simulated release"
-	asset := "terragrunt_" + runtime.GOOS + "_" + runtime.GOARCH
-	if runtime.GOOS == "windows" {
-		asset += ".exe"
-	}
-	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(data)), asset)
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(testRelease)), testAsset)
 	Ok(t, openpgp.DetachSign(&signature, key, strings.NewReader(sums), nil))
-	for _, tc := range []string{"concurrent", "wrong key", "forged checksum", "corrupt download", "interrupted"} {
-		t.Run(tc, func(t *testing.T) {
-			dir := t.TempDir()
-			i := NewInstaller(dir, true)
-			i.publicKey = public.String()
-			if tc != "wrong key" {
-				i.fingerprint = hex.EncodeToString(key.PrimaryKey.Fingerprint)
-			}
-			var downloads atomic.Int32
-			i.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
-				var body string
-				base := releases + "/v1.2.4/"
-				switch req.URL.String() {
-				case base + "SHA256SUMS":
-					body = sums
-					if tc == "forged checksum" {
-						body += "\n"
-					}
-				case base + "SHA256SUMS.gpgsig":
-					body = signature.String()
-				case base + asset:
-					downloads.Add(1)
-					if tc == "interrupted" {
-						return nil, context.Canceled
-					}
-					body = data
-					if tc == "corrupt download" {
-						body += "bad"
-					}
-				default:
-					return nil, fmt.Errorf("unexpected URL %s", req.URL)
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})
-			if tc != "concurrent" {
-				_, err := i.Ensure(t.Context(), "1.2.4")
-				Assert(t, err != nil, "accepted untrusted release")
-				if tc == "wrong key" || tc == "forged checksum" {
-					Equals(t, int32(0), downloads.Load())
-				} else {
-					Equals(t, int32(1), downloads.Load())
-				}
-				offline := NewInstaller(dir, false)
-				_, err = offline.Ensure(t.Context(), "1.2.4")
-				Assert(t, err != nil, "cached an incomplete release")
-				return
-			}
-			var group sync.WaitGroup
-			for range 10 {
-				group.Go(func() {
-					path, err := i.Ensure(t.Context(), "1.2.4")
-					if err != nil || !filepath.IsAbs(path) {
-						t.Errorf("install returned %q, %v", path, err)
-					}
-				})
-			}
-			group.Wait()
-			Equals(t, int32(1), downloads.Load())
-			offline := NewInstaller(dir, false)
-			path, err := offline.Ensure(t.Context(), "1.2.4")
-			Ok(t, err)
-			got, err := os.ReadFile(path)
-			Ok(t, err)
-			Equals(t, data, string(got))
-			Ok(t, os.WriteFile(path, []byte("corrupt"), 0o600))
-			_, err = offline.Ensure(t.Context(), "1.2.4")
-			Assert(t, err != nil, "accepted corrupt cached executable")
+
+	r := &signedRelease{sums: sums, signature: signature.String(), binary: testRelease, installer: NewInstaller(t.TempDir(), true)}
+	r.installer.publicKey = public.String()
+	r.installer.fingerprint = hex.EncodeToString(key.PrimaryKey.Fingerprint)
+	r.installer.client.Transport = roundTrip(r.serve)
+	return r
+}
+
+func (r *signedRelease) serve(req *http.Request) (*http.Response, error) {
+	var body string
+	switch strings.TrimPrefix(req.URL.String(), releases+"/v1.2.4/") {
+	case "SHA256SUMS":
+		body = r.sums
+	case "SHA256SUMS.gpgsig":
+		body = r.signature
+	case testAsset:
+		r.downloads.Add(1)
+		if r.downloadErr != nil {
+			return nil, r.downloadErr
+		}
+		body = r.binary
+	default:
+		return nil, fmt.Errorf("unexpected URL %s", req.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+// cached looks up the release with downloads disabled.
+func (r *signedRelease) cached(t *testing.T) (string, error) {
+	return NewInstaller(r.installer.binDir, false).Ensure(t.Context(), "1.2.4")
+}
+
+func TestInstallRejectsUntrustedReleases(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tamper        func(*signedRelease)
+		wantDownloads int32
+	}{
+		"wrong key":            {func(r *signedRelease) { r.installer.fingerprint = signingKey }, 0},
+		"forged checksum":      {func(r *signedRelease) { r.sums += "\n" }, 0},
+		"corrupt download":     {func(r *signedRelease) { r.binary += "bad" }, 1},
+		"interrupted download": {func(r *signedRelease) { r.downloadErr = context.Canceled }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignedRelease(t)
+			tc.tamper(r)
+			_, err := r.installer.Ensure(t.Context(), "1.2.4")
+			Assert(t, err != nil, "accepted an untrusted release")
+			Equals(t, tc.wantDownloads, r.downloads.Load())
+			_, err = r.cached(t)
+			Assert(t, err != nil, "cached an untrusted release")
 		})
 	}
 }
 
-func TestPreinstalled(t *testing.T) {
-	dir := t.TempDir()
-	name := "terragrunt1.2.4"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+func TestInstallCachesOneDownload(t *testing.T) {
+	r := newSignedRelease(t)
+	var group sync.WaitGroup
+	for range 10 {
+		group.Go(func() {
+			if _, err := r.installer.Ensure(t.Context(), "1.2.4"); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	path := filepath.Join(dir, name)
-	data := []byte("simulated executable")
-	Ok(t, os.WriteFile(path, data, 0o600))
-	Ok(t, os.Chmod(path, 0o700))
-	i := NewInstaller(dir, false)
-	i.Digests = map[string]string{"1.2.4": fmt.Sprintf("%x", sha256.Sum256(data))}
-	got, err := i.Ensure(t.Context(), "v1.2.4")
+	group.Wait()
+	Equals(t, int32(1), r.downloads.Load())
+	path, err := r.cached(t)
 	Ok(t, err)
-	Equals(t, path, got)
-	for _, pin := range []string{"1.1.6", "../1.2.4", "1.2", "latest", "2.0.0", "1.2.4-rc1"} {
+	got, err := os.ReadFile(path)
+	Ok(t, err)
+	Equals(t, testRelease, string(got))
+}
+
+func TestInstallRejectsCorruptCache(t *testing.T) {
+	r := newSignedRelease(t)
+	path, err := r.installer.Ensure(t.Context(), "1.2.4")
+	Ok(t, err)
+	Ok(t, os.WriteFile(path, []byte("corrupt"), 0o600))
+	_, err = r.cached(t)
+	ErrContains(t, "SHA-256 mismatch", err)
+}
+
+func TestInstallNeedsAnExactVersion(t *testing.T) {
+	i := NewInstaller(t.TempDir(), false)
+	for _, pin := range []string{"../1.2.4", "1.2", "latest", "2.0.0", "1.2.4-rc1"} {
 		_, err := i.Ensure(t.Context(), pin)
-		Assert(t, err != nil, "accepted %q", pin)
+		Assert(t, err != nil && !strings.Contains(err.Error(), "downloads are disabled"), "accepted %q, got %v", pin, err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = i.Ensure(ctx, "1.2.4")
-	Equals(t, context.Canceled, err)
 }

@@ -60,14 +60,10 @@ func distribution(name string) (string, error) {
 	return "", fmt.Errorf("unsupported engine %q, expected terraform or opentofu", name)
 }
 
-func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion string) (Selection, error) {
-	return ResolveWithHints(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, "", "")
-}
-
-// ResolveWithHints accepts statically resolved HCL values from the catalog.
+// Resolve accepts statically resolved HCL values from the catalog.
 // The nearest directory specifying each tool wins. Conflicts at the same
 // level or with an explicit HCL selection are errors.
-func ResolveWithHints(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engineHint, versionHint string) (Selection, error) {
+func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engineHint, versionHint string) (Selection, error) {
 	if !filepath.IsAbs(repoDir) || !filepath.IsLocal(dir) {
 		return Selection{}, fmt.Errorf("invalid repository or unit path %q", dir)
 	}

@@ -64,7 +64,7 @@ func (s *TerragruntService) config(run context.Context, project command.ProjectC
 	if defaultTG == "" {
 		defaultTG = tools.DefaultTerragrunt
 	}
-	selection, err := tools.ResolveWithHints(root, project.RepoRelDir, defaultTG, s.DefaultEngine, s.DefaultEngineVersion, native.Engine, native.EngineVersion)
+	selection, err := tools.Resolve(root, project.RepoRelDir, defaultTG, s.DefaultEngine, s.DefaultEngineVersion, native.Engine, native.EngineVersion)
 	if err != nil {
 		return cfg, fmt.Errorf("resolving Terragrunt tools for %q: %w", project.RepoRelDir, err)
 	}

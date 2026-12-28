@@ -90,7 +90,7 @@ func TestResolve(t *testing.T) {
 			for name, data := range tc.files {
 				Ok(t, os.WriteFile(filepath.Join(root, name), []byte(data), 0o600))
 			}
-			got, err := tools.ResolveWithHints(root, "live/db", "", "terraform", "1.11.1", tc.engineHint, tc.versionHint)
+			got, err := tools.Resolve(root, "live/db", "", "terraform", "1.11.1", tc.engineHint, tc.versionHint)
 			if tc.fail != "" {
 				Assert(t, err != nil && strings.Contains(err.Error(), tc.fail), "got %v, want %q", err, tc.fail)
 				return
@@ -105,7 +105,7 @@ func TestResolveRejectsEscapingPaths(t *testing.T) {
 	root := t.TempDir()
 	Ok(t, os.Symlink(filepath.Join(t.TempDir(), "pin"), filepath.Join(root, ".terragrunt-version")))
 	for _, dir := range []string{"../outside", "."} {
-		_, err := tools.Resolve(root, dir, "", "", "")
+		_, err := tools.Resolve(root, dir, "", "", "", "", "")
 		Assert(t, err != nil, "accepted unsafe path for %s", dir)
 	}
 }

@@ -38,10 +38,9 @@ const (
 var releaseKey string
 
 // Installer trusts only operator settings and the server-owned bin directory.
-// Set Mirror and Digests once, before concurrent use.
+// Set Mirror once, before concurrent use.
 type Installer struct {
-	Mirror  string
-	Digests map[string]string // Optional allowlist of version to SHA-256 for this platform.
+	Mirror string
 
 	binDir        string
 	allowDownload bool
@@ -63,8 +62,8 @@ func NewInstaller(binDir string, allowDownload bool) *Installer {
 	}
 }
 
-// Ensure returns a verified executable without invoking any tool. Preinstall
-// terragruntX.Y.Z in binDir with its operator digest for offline use.
+// Ensure returns a verified executable without invoking any tool. A cached
+// release needs no network access.
 func (i *Installer) Ensure(ctx context.Context, version string) (string, error) {
 	v, err := exact(version, true)
 	if err != nil {
@@ -76,10 +75,6 @@ func (i *Installer) Ensure(ctx context.Context, version string) (string, error) 
 	if !filepath.IsAbs(i.binDir) {
 		return "", fmt.Errorf("expected an absolute tool directory, got %q", i.binDir)
 	}
-	digest, pinned := i.Digests[v]
-	if i.Digests != nil && !pinned {
-		return "", fmt.Errorf("server has not approved Terragrunt %s", v)
-	}
 	platform := runtime.GOOS + "_" + runtime.GOARCH
 	asset := "terragrunt_" + platform
 	name := "terragrunt" + v
@@ -87,19 +82,6 @@ func (i *Installer) Ensure(ctx context.Context, version string) (string, error) 
 		asset += ".exe"
 		name += ".exe"
 	}
-	if pinned {
-		if !validDigest(digest) {
-			return "", fmt.Errorf("invalid operator SHA-256 for Terragrunt %s", v)
-		}
-		path := filepath.Join(i.binDir, name)
-		if err := verifyFile(path, digest); !errors.Is(err, fs.ErrNotExist) {
-			if err != nil {
-				return "", err
-			}
-			return path, nil
-		}
-	}
-
 	dir := filepath.Join(i.binDir, "terragrunt", platform)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -123,14 +105,11 @@ func (i *Installer) Ensure(ctx context.Context, version string) (string, error) 
 	}
 	defer cache.Close()
 	receipt := name + ".sha256"
-	if !pinned {
-		raw, err := cache.ReadFile(receipt)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		digest = string(raw)
+	recorded, err := cache.ReadFile(receipt)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
-	if err := verifyFile(path, digest); !errors.Is(err, fs.ErrNotExist) {
+	if err := verifyFile(path, string(recorded)); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
 			return "", err
 		}
@@ -140,11 +119,9 @@ func (i *Installer) Ensure(ctx context.Context, version string) (string, error) 
 		return "", fmt.Errorf("cannot install Terragrunt %s because downloads are disabled", v)
 	}
 	base := strings.TrimRight(i.Mirror, "/") + "/v" + v + "/"
-	if !pinned {
-		digest, err = i.releaseDigest(ctx, base, asset)
-		if err != nil {
-			return "", err
-		}
+	digest, err := i.releaseDigest(ctx, base, asset)
+	if err != nil {
+		return "", err
 	}
 	tmp, err := os.CreateTemp(dir, ".terragrunt-*")
 	if err != nil {
@@ -169,10 +146,8 @@ func (i *Installer) Ensure(ctx context.Context, version string) (string, error) 
 	if err := os.Chmod(tmp.Name(), 0o700); err != nil {
 		return "", err
 	}
-	if !pinned {
-		if err := cache.WriteFile(receipt, []byte(digest), 0o600); err != nil {
-			return "", err
-		}
+	if err := cache.WriteFile(receipt, []byte(digest), 0o600); err != nil {
+		return "", err
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return "", err
