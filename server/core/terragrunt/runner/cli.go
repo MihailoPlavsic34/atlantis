@@ -67,6 +67,7 @@ func (c Config) environment(dir string) map[string]string {
 	env["TF_WORKSPACE"] = c.Workspace
 	env["TG_NON_INTERACTIVE"] = "true"
 	env["TG_NO_COLOR"] = "true"
+	env["TG_LOG_LEVEL"] = "warn" // Errors go to the pull request. The mock check in run needs warnings.
 	env["TG_TF_PATH"] = c.EnginePath
 	env["TG_TF_FORWARD_STDOUT"] = "true"
 	env["TG_NO_AUTO_RETRY"] = "true"

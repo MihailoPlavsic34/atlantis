@@ -110,7 +110,7 @@ func (c Config) Plan(ctx context.Context, planPath string) (string, error) {
 		plan.Units = append(plan.Units, e)
 	}
 	if len(fresh) > 0 {
-		fmt.Fprintf(&out, "First creation preview for %s. Apply will use live dependency outputs.\n", strings.Join(fresh, ", "))
+		fmt.Fprintln(&out, "First creation preview. Apply will use live dependency outputs.")
 		text, err := c.preview(ctx, fresh, plan.Units)
 		fmt.Fprintln(&out, text)
 		if err != nil {

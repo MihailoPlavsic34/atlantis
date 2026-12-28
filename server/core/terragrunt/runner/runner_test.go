@@ -121,7 +121,7 @@ func TestNewUnitsApplyTogetherAfterSavedPlans(t *testing.T) {
 	p := newProject(t, map[string]string{"old/terragrunt.hcl": "", "db/terragrunt.hcl": "", "web/terragrunt.hcl": ""}).existing("old")
 	p.Members = []string{"old", "db", "web"}
 	out := p.mustPlan()
-	Assert(t, strings.Contains(out, "First creation preview for db, web"), "got %q", out)
+	Assert(t, strings.Contains(out, "db (first creation)\nweb (first creation)\nFirst creation preview."), "got %q", out)
 	p.mustApply()
 	Equals(t, []string{"saved old", "fresh db", "fresh web"}, p.cli.Applied)
 }
@@ -389,12 +389,13 @@ func TestMemberAuthorizationPrecedesCommands(t *testing.T) {
 
 func TestEnvironmentCannotWidenTheScope(t *testing.T) {
 	p := existingUnit(t)
-	p.Env = map[string]string{"TG_FILTER": "*", "TF_CLI_ARGS_apply": "-target=x", "TG_TF_PATH": "/other/terraform", "KEEP": "yes"}
+	p.Env = map[string]string{"TG_FILTER": "*", "TF_CLI_ARGS_apply": "-target=x", "TG_TF_PATH": "/other/terraform", "TG_LOG_LEVEL": "error", "KEEP": "yes"}
 	p.mustPlan()
 	Equals(t, "", p.cli.Env["TG_FILTER"])
 	Equals(t, "", p.cli.Env["TF_CLI_ARGS_apply"])
 	Equals(t, "/test/terraform", p.cli.Env["TG_TF_PATH"])
 	Equals(t, "default", p.cli.Env["TF_WORKSPACE"])
+	Equals(t, "warn", p.cli.Env["TG_LOG_LEVEL"])
 	Equals(t, "yes", p.cli.Env["KEEP"])
 }
 
