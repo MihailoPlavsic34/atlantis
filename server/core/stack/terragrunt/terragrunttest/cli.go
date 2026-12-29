@@ -28,21 +28,20 @@ type CLI struct {
 	Generated    map[string]string   // Files that `stack generate` writes, relative to the stack.
 	Dependencies map[string][]string // Queue member to its dependencies, as `find` reports them.
 	ExtraMember  string              // An unrequested member that `find` also returns.
-	PolicyJSON   map[string]string   // Queue member to its preview JSON. Empty means no file.
+	Stderr       string              // Printed by every successful plan.
 	PlanError    string              // Fail plans with this stderr.
 	ApplyError   string              // Fail applies with this stderr after printing "partial output".
-	OnApply      func(unit string)
 
 	// Read these to see what Atlantis did.
 	Commands []string          // Every command line.
-	Applied  []string          // "saved UNIT" for a binary plan, "fresh UNIT" for a first creation.
+	Applied  []string          // Units, in order.
 	Env      map[string]string // The environment of the last command.
 
 	t *testing.T
 }
 
 func New(t *testing.T, root string) *CLI {
-	return &CLI{t: t, Root: root, Outputs: map[string]string{}, Generated: map[string]string{}, Dependencies: map[string][]string{}, PolicyJSON: map[string]string{}}
+	return &CLI{t: t, Root: root, Outputs: map[string]string{}, Generated: map[string]string{}, Dependencies: map[string][]string{}}
 }
 
 // Write creates files under root.
@@ -55,24 +54,22 @@ func Write(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// Exec has the signature of runner.Config.Exec.
+// Exec has the signature of terragrunt.Provider.Exec.
 func (c *CLI) Exec(_ context.Context, dir, _ string, args []string, env map[string]string) (string, string, error) {
 	c.t.Helper()
 	unit, err := filepath.Rel(c.Root, dir)
 	atlantistest.Ok(c.t, err)
 	c.Commands = append(c.Commands, strings.Join(args, " "))
 	c.Env = env
-	members := filtered(args)
 
 	switch args[0] {
 	case "stack":
 		Write(c.t, dir, c.Generated)
 		return "", "", nil
 	case "find":
-		return c.find(members), "", nil
+		return c.find(filtered(args)), "", nil
 	}
 	file := strings.TrimPrefix(args[len(args)-1], "-out=")
-	all := slices.Contains(args, "--all")
 	switch args[slices.Index(args, "--")+1] {
 	case "output":
 		if doc, ok := c.Outputs[unit]; ok {
@@ -83,27 +80,14 @@ func (c *CLI) Exec(_ context.Context, dir, _ string, args []string, env map[stri
 		if c.PlanError != "" {
 			return "", c.PlanError, errors.New("exit status 1")
 		}
-		if all {
-			c.writePreviews(args, members)
-		} else {
-			atlantistest.Ok(c.t, os.WriteFile(file, []byte("plan for "+unit), 0o600))
-		}
-		return "Plan: 1 to add, 0 to change, 0 to destroy.", "", nil
+		atlantistest.Ok(c.t, os.WriteFile(file, []byte("plan for "+unit), 0o600))
+		return "Plan: 1 to add, 0 to change, 0 to destroy.", c.Stderr, nil
 	case "show":
 		c.checkPlan(file, unit)
-		return planJSON("saved " + unit), "", nil
+		return planJSON(unit), "", nil
 	case "apply":
-		if all {
-			for _, member := range members {
-				c.Applied = append(c.Applied, "fresh "+filepath.Join(unit, member))
-			}
-		} else {
-			c.checkPlan(file, unit)
-			c.Applied = append(c.Applied, "saved "+unit)
-		}
-		if c.OnApply != nil {
-			c.OnApply(unit)
-		}
+		c.checkPlan(file, unit)
+		c.Applied = append(c.Applied, unit)
 		if c.ApplyError != "" {
 			return "partial output", c.ApplyError, errors.New("exit status 1")
 		}
@@ -137,22 +121,6 @@ func (c *CLI) find(members []string) string {
 	data, err := json.Marshal(queue)
 	atlantistest.Ok(c.t, err)
 	return string(data)
-}
-
-func (c *CLI) writePreviews(args, members []string) {
-	i := slices.Index(args, "--json-out-dir")
-	if i < 0 {
-		return
-	}
-	for _, member := range members {
-		doc, ok := c.PolicyJSON[member]
-		if !ok {
-			doc = planJSON("preview " + member)
-		}
-		if doc != "" {
-			Write(c.t, args[i+1], map[string]string{filepath.Join(member, "tfplan.json"): doc})
-		}
-	}
 }
 
 func planJSON(label string) string {

@@ -4,10 +4,7 @@
 package cmd
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -61,39 +58,4 @@ func TestTerragruntEnvironmentSettings(t *testing.T) {
 	Equals(t, false, passedConfig.TerragruntProviderCache)
 	Equals(t, true, passedConfig.TerragruntCascade)
 	Equals(t, 42, passedConfig.TerragruntAutoplanLimit)
-}
-
-func TestTerragruntCompare(t *testing.T) {
-	root := t.TempDir()
-	for _, name := range []string{"both", "new"} {
-		Ok(t, os.Mkdir(filepath.Join(root, name), 0700))
-		Ok(t, os.WriteFile(filepath.Join(root, name, "terragrunt.hcl"), nil, 0600))
-	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "test", "--no-gpg-sign"}} {
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = root
-		Ok(t, cmd.Run())
-	}
-	config := filepath.Join(root, "atlantis.yaml")
-	Ok(t, os.WriteFile(config, []byte("version: 3\nprojects:\n- dir: both\n  workflow: custom\n- dir: old\n"), 0600))
-	cmd := (&TerragruntCompareCmd{}).Init()
-	cmd.SetArgs([]string{root, config})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	Ok(t, cmd.Execute())
-	decoder := json.NewDecoder(&out)
-	for _, want := range []struct {
-		dir                    string
-		configured, discovered bool
-	}{
-		{"both", true, true},
-		{"new", false, true},
-		{"old", true, false},
-	} {
-		var row comparison
-		Ok(t, decoder.Decode(&row))
-		Equals(t, want.dir, row.Dir)
-		Equals(t, want.configured, len(row.Configured) > 0)
-		Equals(t, want.discovered, row.Discovered != nil)
-	}
 }

@@ -46,22 +46,23 @@ type Index struct {
 
 func (i *Index) Owns(dir string) bool { return i.owned[path.Clean(dir)] }
 
-// Target resolves exact units first. A directory without its own configuration
-// can name an implicit stack, including the whole repository.
-func (i *Index) Target(dir string) ([]Unit, error) {
-	dir = path.Clean(dir)
-	if !fs.ValidPath(dir) {
-		return nil, fmt.Errorf("invalid terragrunt target %q", dir)
+// Find returns the unit or stack in exactly this directory.
+func (i *Index) Find(dir string) (Unit, error) {
+	found, err := i.result(map[string][]string{dir: nil})
+	if err != nil {
+		return Unit{}, err
 	}
+	if len(found) == 0 {
+		return Unit{}, fmt.Errorf("%q is a Terragrunt template or is skipped, so it cannot run on its own", dir)
+	}
+	return found[0], nil
+}
+
+// All returns every runnable unit and stack.
+func (i *Index) All() ([]Unit, error) {
 	reasons := map[string][]string{}
-	if dir != "." && i.owned[dir] {
-		reasons[dir] = []string{"target " + dir}
-	} else {
-		for d := range i.units {
-			if dir == "." || strings.HasPrefix(d, dir+"/") {
-				reasons[d] = []string{"target " + dir}
-			}
-		}
+	for d := range i.units {
+		reasons[d] = nil
 	}
 	return i.result(reasons)
 }
@@ -148,7 +149,7 @@ func (i *Index) Select(changed []string, cascade bool) ([]Unit, error) {
 
 func directFile(name string) bool {
 	switch name {
-	case unitFile, stackFile, ".terraform.lock.hcl", ".terragrunt-version", ".terraform-version", ".opentofu-version", ".tool-versions", "mise.toml", ".mise.toml":
+	case unitFile, stackFile, ".terraform.lock.hcl", ".terragrunt-version", ".terraform-version", ".tofu-version", ".opentofu-version", ".tool-versions", "mise.toml", ".mise.toml":
 		return true
 	}
 	switch path.Ext(strings.TrimSuffix(name, ".json")) {

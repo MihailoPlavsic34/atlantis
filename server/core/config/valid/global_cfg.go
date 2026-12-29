@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	version "github.com/hashicorp/go-version"
+	"github.com/runatlantis/atlantis/server/core/stack"
 	"github.com/runatlantis/atlantis/server/logging"
 )
 
@@ -118,21 +119,9 @@ type Repo struct {
 	SilencePRComments         []string
 }
 
-// TerragruntProject is assigned by native discovery only. Repository YAML
-// cannot opt a project into a fresh apply.
-type TerragruntProject struct {
-	Members               []string
-	Ignored               AutoDiscover
-	Stack                 bool
-	Engine, EngineVersion string
-	Reasons               []string
-	AutoplanLimit         int
-	DeclaredUnits         int
-	Connected             bool
-}
-
 type MergedProjectCfg struct {
-	Terragrunt                *TerragruntProject
+	// Stack is set by discovery only, never by repository YAML.
+	Stack                     *stack.Project
 	PlanRequirements          []string
 	ApplyRequirements         []string
 	ImportRequirements        []string

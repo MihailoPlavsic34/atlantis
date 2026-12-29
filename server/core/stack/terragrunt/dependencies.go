@@ -64,7 +64,7 @@ func UnitDependencies(repoDir, dir string) ([]Dependency, error) {
 			found = append(found, Dependency{
 				File: file, Dir: producer,
 				Mocks:       block.attributes["mock_outputs"] != nil,
-				SkipOutputs: block.attributes["skip_outputs"] != nil,
+				SkipOutputs: isTrue(block.attributes["skip_outputs"]),
 			})
 		}
 		for _, ref := range f.refs {
@@ -89,6 +89,15 @@ func UnitDependencies(repoDir, dir string) ([]Dependency, error) {
 	}
 	err = visit(path.Join(dir, unitFile), dir)
 	return found, err
+}
+
+// isTrue is false for a computed value, so the outputs are checked.
+func isTrue(attr *hclsyntax.Attribute) bool {
+	if attr == nil {
+		return false
+	}
+	v, diags := attr.Expr.Value(nil)
+	return !diags.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.Bool && v.True()
 }
 
 // checkJSON accepts JSON configuration that only carries values. Atlantis does

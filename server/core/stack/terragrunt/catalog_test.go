@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	tg "github.com/runatlantis/atlantis/server/core/terragrunt"
+	tg "github.com/runatlantis/atlantis/server/core/stack/terragrunt"
 	. "github.com/runatlantis/atlantis/testing"
 )
 
@@ -151,16 +151,16 @@ func TestCatalogSelection(t *testing.T) {
 			Equals(t, test.want, dirs(units))
 		})
 	}
-	all, err := idx.Target(".")
+	all, err := idx.All()
 	Ok(t, err)
 	Equals(t, []string{"_real", "net", "db", "app"}, dirs(all))
-	app, err := idx.Target("app")
+	app, err := idx.Find("app")
 	Ok(t, err)
-	Equals(t, 2, app[0].Group)
-	Equals(t, "opentofu", app[0].Engine)
-	Equals(t, "1.11.3", app[0].EngineVersion)
-	Equals(t, []string{"db"}, app[0].Dependencies)
-	app[0].Dependencies[0] = "tamper"
+	Equals(t, 2, app.Group)
+	Equals(t, "opentofu", app.Engine)
+	Equals(t, "1.11.3", app.EngineVersion)
+	Equals(t, []string{"db"}, app.Dependencies)
+	app.Dependencies[0] = "tamper"
 	again, err := idx.Select([]string{"tags.json"}, false)
 	Ok(t, err)
 	Equals(t, []string{"db"}, again[0].Dependencies)
@@ -178,7 +178,10 @@ func TestCatalogUnitFiles(t *testing.T) {
   rules = file("../shared/policy.json")
   tags  = mark_as_read("../app/tags.yml")
 }`,
-		"app/sub/terragrunt.hcl": "",
+		"app/sub/terragrunt.hcl":        "",
+		"pins/.tofu-version":            "1.10.0",
+		"pins/.config/mise/config.toml": "",
+		"pins/unit/terragrunt.hcl":      "",
 		"stack/terragrunt.stack.hcl": `unit "worker" {
   source = "../templates/worker"
   path = "worker"
@@ -205,6 +208,8 @@ func TestCatalogUnitFiles(t *testing.T) {
 		"stack/.terragrunt-stack/worker/script": {},
 		"templates/worker/script":               {"stack"},
 		"skip/script":                           {},
+		"pins/.tofu-version":                    {"pins/unit"},
+		"pins/.config/mise/config.toml":         {"pins/unit"},
 	} {
 		t.Run(file, func(t *testing.T) {
 			got, err := idx.Select([]string{file, file}, false)
@@ -226,14 +231,10 @@ func TestCatalogStacks(t *testing.T) {
 	Ok(t, err)
 	Equals(t, []string{"env/dev", "env/prod"}, dirs(units))
 	Equals(t, "env/dev", units[0].Stack)
-	group, err := idx.Target("env")
-	Ok(t, err)
-	Equals(t, dirs(units), dirs(group))
 	for _, name := range []string{"templates/worker", "templates/sub"} {
 		Assert(t, idx.Owns(name), "templates must remain owned")
-		excluded, err := idx.Target(name)
-		Ok(t, err)
-		Equals(t, 0, len(excluded))
+		_, err := idx.Find(name)
+		ErrContains(t, "template or is skipped", err)
 	}
 }
 
@@ -306,13 +307,13 @@ func TestCatalogUnresolved(t *testing.T) {
 		"dynamic/terragrunt.hcl": `locals {tags=file(get_env("INPUT"))}`,
 	})
 	idx := index(t, root)
-	for _, p := range []string{"bad", "a", "b", "../unsafe"} {
-		_, err := idx.Target(p)
-		Assert(t, err != nil, "expected invalid target %q", p)
+	for _, p := range []string{"bad", "a", "b"} {
+		_, err := idx.Find(p)
+		Assert(t, err != nil, "expected an error for %q", p)
 	}
-	selected, err := idx.Target("dynamic")
+	selected, err := idx.Find("dynamic")
 	Ok(t, err)
-	Equals(t, []string{"file in dynamic/terragrunt.hcl"}, selected[0].Unresolved)
+	Equals(t, []string{"file in dynamic/terragrunt.hcl"}, selected.Unresolved)
 }
 
 func TestBaseFile(t *testing.T) {

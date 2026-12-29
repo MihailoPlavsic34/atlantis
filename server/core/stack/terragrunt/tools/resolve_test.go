@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/runatlantis/atlantis/server/core/terragrunt/tools"
+	"github.com/runatlantis/atlantis/server/core/stack/terragrunt/tools"
 	. "github.com/runatlantis/atlantis/testing"
 )
 

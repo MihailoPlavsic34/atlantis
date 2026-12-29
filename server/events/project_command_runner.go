@@ -221,14 +221,7 @@ type ProjectOutputWrapper struct {
 func (p *ProjectOutputWrapper) Plan(ctx command.ProjectContext) command.ProjectCommandOutput {
 	result := p.updateProjectPRStatus(command.Plan, ctx, p.ProjectCommandRunner.Plan)
 	if !ctx.SuppressJobOutput {
-		if ctx.Terragrunt != nil && result.PlanSuccess != nil {
-			output := strings.TrimRight(result.PlanSuccess.TerraformOutput, "\r\n")
-			p.JobMessageSender.Send(ctx, normalizeJobLineEndings(output)+"\r\n", false)
-		}
 		p.JobMessageSender.Send(ctx, "", OperationComplete)
-	}
-	if ctx.Terragrunt != nil && result.PlanSuccess != nil {
-		result.PlanSuccess.TerraformOutput = terragruntPlanComment(result.PlanSuccess.TerraformOutput)
 	}
 	return result
 }
@@ -236,10 +229,6 @@ func (p *ProjectOutputWrapper) Plan(ctx command.ProjectContext) command.ProjectC
 func (p *ProjectOutputWrapper) Apply(ctx command.ProjectContext) command.ProjectCommandOutput {
 	result := p.updateProjectPRStatus(command.Apply, ctx, p.ProjectCommandRunner.Apply)
 	if !ctx.SuppressJobOutput {
-		if ctx.Terragrunt != nil && result.ApplySuccess != "" && result.Error == nil && result.Failure == "" {
-			output := strings.TrimRight(result.ApplySuccess, "\r\n")
-			p.JobMessageSender.Send(ctx, normalizeJobLineEndings(output)+"\r\n", false)
-		}
 		p.JobMessageSender.Send(ctx, "", OperationComplete)
 	}
 	return result
@@ -369,7 +358,6 @@ func errorWithStepOutput(err error, outputs []string) error {
 
 // DefaultProjectCommandRunner implements ProjectCommandRunner.
 type DefaultProjectCommandRunner struct {
-	Terragrunt                *TerragruntService
 	VcsClient                 vcs.Client
 	Locker                    ProjectLocker
 	LockURLGenerator          LockURLGenerator
@@ -1075,7 +1063,7 @@ func (p *DefaultProjectCommandRunner) doApply(ctx command.ProjectContext) (apply
 		return "", "", "", err
 	}
 
-	if _, ok := p.ApplyStepRunner.(*runtime.ApplyStepRunner); ok {
+	if _, ok := builtinStep(p.ApplyStepRunner).(*runtime.ApplyStepRunner); ok {
 		ctx.RemoteApplyRunURL = &remoteApplyRunURL
 	}
 	outputs, err := p.runSteps(ctx.Steps, ctx, absPath)
@@ -1315,22 +1303,11 @@ func (p *DefaultProjectCommandRunner) runSteps(steps []valid.Step, ctx command.P
 		var err error
 		switch step.StepName {
 		case "init":
-			if ctx.Terragrunt != nil {
-				continue // Terragrunt initializes the selected unit before planning.
-			}
 			out, err = p.InitStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "plan":
-			if ctx.Terragrunt != nil {
-				out, err = p.runTerragrunt(&ctx, absPath, step, envs)
-			} else {
-				out, err = p.PlanStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
-			}
+			out, err = p.PlanStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "show":
-			if ctx.Terragrunt != nil {
-				_, err = p.runTerragrunt(&ctx, absPath, step, envs)
-			} else {
-				_, err = p.ShowStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
-			}
+			_, err = p.ShowStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "policy_check":
 			out, err = p.PolicyCheckStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "apply":
@@ -1342,11 +1319,7 @@ func (p *DefaultProjectCommandRunner) runSteps(steps []valid.Step, ctx command.P
 					return outputs, err
 				}
 			}
-			if ctx.Terragrunt != nil {
-				out, err = p.runTerragrunt(&ctx, absPath, step, envs)
-			} else {
-				out, err = p.ApplyStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
-			}
+			out, err = p.ApplyStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "version":
 			out, err = p.VersionStepRunner.Run(ctx, step.ExtraArgs, absPath, envs)
 		case "import":

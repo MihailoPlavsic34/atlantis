@@ -5,10 +5,12 @@ package events
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,9 +19,9 @@ import (
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/core/runtime/policy"
+	tg "github.com/runatlantis/atlantis/server/core/stack/terragrunt"
+	"github.com/runatlantis/atlantis/server/core/stack/terragrunt/terragrunttest"
 	tfclientmocks "github.com/runatlantis/atlantis/server/core/terraform/tfclient/mocks"
-	tg "github.com/runatlantis/atlantis/server/core/terragrunt"
-	"github.com/runatlantis/atlantis/server/core/terragrunt/terragrunttest"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/events/vcs"
@@ -66,6 +68,11 @@ func (l *tgLocks) GetPullStatus(models.PullRequest) (*models.PullStatus, error) 
 	return &l.status, nil
 }
 
+// jobRecorder keeps what Atlantis sends to the job log.
+type jobRecorder []string
+
+func (r *jobRecorder) Send(_ command.ProjectContext, text string, _ bool) { *r = append(*r, text) }
+
 // tgPull is a pull request on a Git repository. Real builders and runners
 // handle it. Only the VCS, the locks and the Terragrunt binary are fake.
 type tgPull struct {
@@ -76,7 +83,8 @@ type tgPull struct {
 	locks   *tgLocks
 	base    map[string]string // Files on the target branch.
 	ctx     *command.Context
-	service *TerragruntService
+	stacks  *Stacks
+	jobs    *jobRecorder
 	builder *DefaultProjectCommandBuilder
 	runner  *DefaultProjectCommandRunner
 }
@@ -94,25 +102,27 @@ func newTGPull(t *testing.T) *tgPull {
 		ctx:   &command.Context{Pull: pull, HeadRepo: repo, Log: logger, Scope: scope},
 	}
 	p.git("init", "-q")
-	p.service = &TerragruntService{
-		Catalog: tg.NewCatalog(), AutoplanLimit: 100, Bootstrap: true,
-		DefaultEngine: "terraform", DefaultEngineVersion: "1.11.1",
-		Binary:  "/test/terragrunt",
-		Version: func(context.Context, string, string) (string, error) { return "1.2.4", nil },
-		EngineBinary: func(_ logging.SimpleLogging, name, version string) (string, string, error) {
-			return "/test/" + name, version, nil
+	workspace, locker, store := &tgWorkspace{root: root}, NewDefaultWorkingDirLocker(), &runtime.LocalPlanStore{}
+	p.jobs = &jobRecorder{}
+	p.stacks = &Stacks{
+		Name: "Terragrunt", AutoplanLimit: 100, WorkingDir: workspace, PlanStore: store, Output: p.jobs,
+		Provider: &tg.Provider{
+			Catalog: tg.NewCatalog(), Binary: "/test/terragrunt", DefaultEngine: "terraform", DefaultEngineVersion: "1.11.1",
+			Version: func(context.Context, string, string) (string, error) { return "1.2.4", nil },
+			EngineBinary: func(_ logging.SimpleLogging, name, version string) (string, string, error) {
+				return "/test/" + name, version, nil
+			},
+			Exec: p.cli.Exec,
 		},
-		BaseFile: func(_ context.Context, _ command.ProjectContext, _, path string) (bool, []byte, error) {
+		BaseFile: func(_ context.Context, _ logging.SimpleLogging, _ models.PullRequest, _, path string) (bool, []byte, error) {
 			data, exists := p.base[path]
 			return exists, []byte(data), nil
 		},
-		exec: p.cli.Exec,
 	}
-	workspace, locker, store := &tgWorkspace{root: root}, NewDefaultWorkingDirLocker(), &runtime.LocalPlanStore{}
 	global := valid.NewGlobalCfgFromArgs(valid.GlobalCfgArgs{RepoConfigFile: "atlantis.yaml"})
 	p.builder = NewProjectCommandBuilder(false, &config.ParserValidator{}, &DefaultProjectFinder{}, p.vcs, workspace, locker, global, &DefaultPendingPlanFinder{}, &CommentParser{ExecutableName: "atlantis"}, false, false, false, false, false, "", "**/*.tf,**/terragrunt.hcl", false, "terraform", false, false, "auto", scope, tfclientmocks.NewMockClient(), store)
-	p.builder.Terragrunt = p.service
-	p.runner = &DefaultProjectCommandRunner{Locker: p.locks, LockURLGenerator: p.locks, WorkingDir: workspace, WorkingDirLocker: locker, CommandRequirementHandler: &DefaultCommandRequirementHandler{}, PlanStore: store, Terragrunt: p.service, ApplyPlanValidator: &DefaultApplyPlanValidator{PullStatusFetcher: p.locks}}
+	p.runner = &DefaultProjectCommandRunner{Locker: p.locks, LockURLGenerator: p.locks, WorkingDir: workspace, WorkingDirLocker: locker, CommandRequirementHandler: &DefaultCommandRequirementHandler{}, PlanStore: store, ApplyPlanValidator: &DefaultApplyPlanValidator{PullStatusFetcher: p.locks}}
+	Ok(t, p.stacks.Attach(&InstrumentedProjectCommandBuilder{ProjectCommandBuilder: p.builder}, p.runner))
 	return p
 }
 
@@ -192,7 +202,7 @@ func TestTerragruntUnitPlanAndApply(t *testing.T) {
 	p.push(map[string]string{"unit/terragrunt.hcl": "inputs = {}"})
 	p.plan(p.autoplan())
 	p.applyAll()
-	Equals(t, []string{"saved unit"}, p.cli.Applied)
+	Equals(t, []string{"unit"}, p.cli.Applied)
 }
 
 func TestTerragruntDependentsApplyInOrder(t *testing.T) {
@@ -204,19 +214,80 @@ func TestTerragruntDependentsApplyInOrder(t *testing.T) {
 	p.push(map[string]string{"live/network/terragrunt.hcl": "inputs = {}"})
 	p.plan(p.autoplan())
 	p.applyAll()
-	Equals(t, []string{"saved live/network", "saved live/app"}, p.cli.Applied)
+	Equals(t, []string{"live/network", "live/app"}, p.cli.Applied)
 }
 
-func TestTerragruntDirectoryTargetsItsUnits(t *testing.T) {
+func TestTerragruntNewUnitAppliesAfterItsDependency(t *testing.T) {
 	p := newTGPull(t)
-	p.merged(map[string]string{"live/network/terragrunt.hcl": "", "other/terragrunt.hcl": ""})
-	p.push(map[string]string{"live/new/terragrunt.hcl": `dependency "network" { config_path = "../network" }`})
-	projects, err := p.builder.BuildPlanCommands(p.ctx, &CommentCommand{Name: command.Plan, RepoRelDir: "live", Workspace: DefaultWorkspace})
-	Ok(t, err)
-	Equals(t, []string{"live/network", "live/new"}, projectDirs(projects))
-	p.plan(projects)
+	p.merged(map[string]string{"live/network/terragrunt.hcl": ""})
+	p.push(map[string]string{
+		"live/network/terragrunt.hcl": "inputs = {}",
+		"live/new/terragrunt.hcl":     `dependency "network" { config_path = "../network" }`,
+	})
+	p.plan(p.autoplan())
 	p.applyAll()
-	Equals(t, []string{"saved live/network", "fresh live/new"}, p.cli.Applied)
+	Equals(t, []string{"live/network", "live/new"}, p.cli.Applied)
+}
+
+func TestTerragruntPlansEveryUnitOnRequest(t *testing.T) {
+	p := newTGPull(t)
+	p.merged(map[string]string{"one/terragrunt.hcl": "", "two/terragrunt.hcl": "", "two/main.tf": "", "plain/main.tf": ""})
+	projects, err := p.builder.BuildPlanCommands(p.ctx, &CommentCommand{Name: command.Plan, DiscoverAllProjects: true})
+	Ok(t, err)
+	dirs := projectDirs(projects)
+	slices.Sort(dirs)
+	Equals(t, []string{"one", "plain", "two"}, dirs)
+	for _, project := range projects {
+		Equals(t, project.RepoRelDir != "plain", project.Stack != nil)
+	}
+}
+
+func TestTerragruntRunsListedAndTargetedUnits(t *testing.T) {
+	p := newTGPull(t)
+	p.merged(map[string]string{
+		"atlantis.yaml":           "version: 3\nprojects:\n- dir: unit\n",
+		"unit/terragrunt.hcl":     "",
+		"template/terragrunt.hcl": "",
+		"live/terragrunt.stack.hcl": `unit "a" {
+  source = "../template"
+  path   = "a"
+}`,
+	})
+	target := func(dir string) command.ProjectContext {
+		projects, err := p.builder.BuildPlanCommands(p.ctx, &CommentCommand{Name: command.Plan, RepoRelDir: dir, Workspace: DefaultWorkspace})
+		Ok(t, err)
+		Equals(t, 1, len(projects))
+		return projects[0]
+	}
+	p.plan([]command.ProjectContext{target("unit")})
+	Equals(t, 1, len(p.locks.status.Projects))
+
+	_, _, err := p.runner.doPlan(target("template"))
+	ErrContains(t, "template or is skipped", err)
+}
+
+func TestTerragruntRefusesOtherCommandsAndArguments(t *testing.T) {
+	p := newTGPull(t)
+	p.push(map[string]string{"unit/terragrunt.hcl": ""})
+	project := p.autoplan()[0]
+	_, err := p.runner.ImportStepRunner.Run(project, nil, p.root, nil)
+	ErrContains(t, `Terragrunt does not support "import"`, err)
+	project.CommentArgs = []string{"-target=x"}
+	_, err = p.runner.PlanStepRunner.Run(project, nil, p.root, nil)
+	ErrContains(t, "extra arguments", err)
+	Equals(t, 0, len(p.cli.Commands))
+}
+
+func TestTerragruntJobLog(t *testing.T) {
+	p := newTGPull(t)
+	p.push(map[string]string{"unit/terragrunt.hcl": ""})
+	projects := p.autoplan()
+	p.plan(projects)
+	Equals(t, 1, len(*p.jobs))
+	Assert(t, strings.HasPrefix((*p.jobs)[0], "terragrunt 1.2.4, terraform 1.11.1\r\nunit (saved plan)"), "got %q", (*p.jobs)[0])
+	projects[0].SuppressJobOutput = true
+	p.plan(projects)
+	Equals(t, 1, len(*p.jobs))
 }
 
 func TestTerragruntFollowsAutodiscoverMode(t *testing.T) {
@@ -254,10 +325,10 @@ unit "b" { path = "b" }`},
 		t.Run(name, func(t *testing.T) {
 			p := newTGPull(t)
 			p.push(files)
-			p.service.AutoplanLimit = 1
+			p.stacks.AutoplanLimit = 1
 			_, err := p.builder.BuildAutoplanCommands(p.ctx)
 			ErrContains(t, "selected 2 units", err)
-			p.service.AutoplanLimit = 2
+			p.stacks.AutoplanLimit = 2
 			p.autoplan()
 			Equals(t, 0, len(p.cli.Commands))
 		})
@@ -294,17 +365,14 @@ func newStackPull(t *testing.T) (*tgPull, map[string]string) {
 	}
 }
 
-func TestTerragruntNewStackAppliesAsOneRun(t *testing.T) {
+func TestTerragruntNewStackAppliesInOrder(t *testing.T) {
 	p, files := newStackPull(t)
 	p.push(files)
 	projects := p.autoplan()
 	Equals(t, []string{"live"}, projectDirs(projects))
 	p.plan(projects)
-	p.cli.Commands = nil
 	p.applyAll()
-	Equals(t, []string{"fresh live/.terragrunt-stack/alpha", "fresh live/.terragrunt-stack/beta"}, p.cli.Applied)
-	last := p.cli.Commands[len(p.cli.Commands)-1]
-	Assert(t, strings.HasPrefix(last, "run --all") && strings.Contains(last, "alpha") && strings.Contains(last, "beta"), "both units must share one run, got %q", last)
+	Equals(t, []string{"live/.terragrunt-stack/alpha", "live/.terragrunt-stack/beta"}, p.cli.Applied)
 }
 
 func TestTerragruntStackMemberEditLeavesSiblingsAlone(t *testing.T) {
@@ -313,13 +381,14 @@ func TestTerragruntStackMemberEditLeavesSiblingsAlone(t *testing.T) {
 	p.push(map[string]string{"units/alpha/terragrunt.hcl": "inputs = {}"})
 	p.plan(p.autoplan())
 	p.applyAll()
-	Equals(t, []string{"saved live/.terragrunt-stack/alpha"}, p.cli.Applied)
+	Equals(t, []string{"live/.terragrunt-stack/alpha"}, p.cli.Applied)
 	Assert(t, !strings.Contains(strings.Join(p.cli.Commands, "\n"), "beta"), "beta must stay out of every command")
 }
 
 // tgConftest is the conftest binary. It records the files it checks.
 type tgConftest struct {
 	t             *testing.T
+	fail          string // Fail inputs that contain this text.
 	files, inputs []string
 }
 
@@ -332,6 +401,9 @@ func (c *tgConftest) CombinedOutput(args []string, _ map[string]string, _ string
 			Ok(c.t, err)
 			c.files = append(c.files, arg)
 			c.inputs = append(c.inputs, string(data))
+			if c.fail != "" && strings.Contains(string(data), c.fail) {
+				return "FAIL - denied\n1 test, 0 passed, 0 warnings, 1 failure, 0 exceptions", errors.New("exit status 1")
+			}
 		}
 	}
 	return "all checks passed", nil
@@ -352,17 +424,54 @@ func TestTerragruntPolicyChecksEveryStackMember(t *testing.T) {
 	p.plan([]command.ProjectContext{project})
 
 	conftest := &tgConftest{t: t}
-	p.runner.PolicyCheckStepRunner = tgPolicyStep{conftest}
+	step, ok := p.runner.PolicyCheckStepRunner.(*stackStepRunner)
+	Assert(t, ok, "the policy check must be wrapped")
+	step.StepRunner = tgPolicyStep{conftest}
 	project.CommandName = command.PolicyCheck
 	project.Steps = []valid.Step{{StepName: "show"}, {StepName: "policy_check"}}
-	_, _, err := p.runner.doPolicyCheck(project)
+	result, _, err := p.runner.doPolicyCheck(project)
 	Ok(t, err)
+	Equals(t, 1, len(result.PolicySetResults))
+	Equals(t, true, result.PolicySetResults[0].Passed)
+
+	// One failing unit fails the set, even if a later unit passes.
+	step.StepRunner = tgPolicyStep{&tgConftest{t: t, fail: "alpha"}}
+	result, _, err = p.runner.doPolicyCheck(project)
+	Ok(t, err)
+	Equals(t, 1, len(result.PolicySetResults))
+	Equals(t, false, result.PolicySetResults[0].Passed)
+	Assert(t, strings.Contains(result.PolicySetResults[0].PolicyOutput, "FAIL - denied"), "got %q", result.PolicySetResults[0].PolicyOutput)
 	Equals(t, []string{
-		`{"format_version":"1.0","planned_values":{},"label":"preview .terragrunt-stack/alpha"}`,
-		`{"format_version":"1.0","planned_values":{},"label":"preview .terragrunt-stack/beta"}`,
+		`{"format_version":"1.0","planned_values":{},"label":"live/.terragrunt-stack/alpha"}`,
+		`{"format_version":"1.0","planned_values":{},"label":"live/.terragrunt-stack/beta"}`,
 	}, conftest.inputs)
 	for _, file := range conftest.files {
 		_, err := os.Stat(file)
 		Assert(t, os.IsNotExist(err), "policy input %q left on disk", file)
 	}
+}
+
+// runRecorder is a custom run step that keeps the context it received.
+type runRecorder struct{ ctx command.ProjectContext }
+
+func (r *runRecorder) Run(ctx command.ProjectContext, _ *valid.CommandShell, _, _ string, _ map[string]string, _ bool, _ []valid.PostProcessRunOutputOption, _ []*regexp.Regexp) (string, error) {
+	r.ctx = ctx
+	return "", nil
+}
+
+func TestTerragruntKeepsRemoteApplyLinksForTerraform(t *testing.T) {
+	p := newTGPull(t)
+	p.merged(map[string]string{"plain/main.tf": ""})
+	step, ok := p.runner.ApplyStepRunner.(*stackStepRunner)
+	Assert(t, ok, "the apply step must be wrapped")
+	step.StepRunner = &runtime.ApplyStepRunner{}
+	recorder := &runRecorder{}
+	p.runner.RunStepRunner, p.runner.ApplyPlanValidator = recorder, nil
+	_, _, failure, err := p.runner.doApply(command.ProjectContext{
+		CommandName: command.Apply, Log: p.ctx.Log, Pull: p.ctx.Pull, HeadRepo: p.ctx.HeadRepo,
+		RepoRelDir: "plain", Workspace: DefaultWorkspace, Steps: []valid.Step{{StepName: "run"}},
+	})
+	Ok(t, err)
+	Equals(t, "", failure)
+	Assert(t, recorder.ctx.RemoteApplyRunURL != nil, "a Terraform Cloud apply must be able to report its run URL")
 }

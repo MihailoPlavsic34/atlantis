@@ -535,7 +535,7 @@ func (s *snapshot) build() *Index {
 			}
 		}
 		for p := d; ; p = path.Dir(p) {
-			for _, pin := range []string{".tool-versions", ".terraform-version", ".terragrunt-version", ".opentofu-version", "mise.toml", ".mise.toml"} {
+			for _, pin := range []string{".tool-versions", ".terraform-version", ".terragrunt-version", ".tofu-version", ".opentofu-version", "mise.toml", ".mise.toml", ".config/mise/config.toml"} {
 				if file := path.Join(p, pin); s.files[file] {
 					i.readers[file] = append(i.readers[file], d)
 				}

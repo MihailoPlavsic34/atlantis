@@ -1712,7 +1712,7 @@ scope manually.
 
 Set `ATLANTIS_TERRAGRUNT_BOOTSTRAP=false` to require saved plans for new
 stack members. The default is `true`. New members can preview with plan-only
-mocks and apply together using live dependency outputs.
+mocks and apply in dependency order using live outputs.
 
 ### `--terragrunt-cascade-dependencies` <Badge text="Experimental" type="warning"/>
 

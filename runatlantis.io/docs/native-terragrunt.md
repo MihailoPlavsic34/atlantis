@@ -15,13 +15,9 @@ export ATLANTIS_EXPERIMENTS=terragrunt
 export ATLANTIS_TERRAGRUNT_AUTOPLAN_LIMIT=100
 ```
 
-Discovery follows [`autodiscover.mode`](repo-level-atlantis-yaml.md#autodiscovery-config). With the default `auto` mode, Atlantis discovers units only when `atlantis.yaml` lists no projects. Set the mode to `enabled` to discover the remaining units alongside listed projects. Discovered units use the built-in workflow. An explicit project keeps its configured workflow. To compare existing projects with discovery before migrating, run the following command against a local Git checkout.
+Discovery follows [`autodiscover.mode`](repo-level-atlantis-yaml.md#autodiscovery-config). With the default `auto` mode, Atlantis discovers units only when `atlantis.yaml` lists no projects. Set the mode to `enabled` to discover the remaining units alongside listed projects. Atlantis also runs a listed project with Terragrunt if its directory is a unit or stack and it uses the default workflow. A project with a custom workflow keeps that workflow.
 
-```sh
-atlantis terragrunt-compare . atlantis.yaml
-```
-
-The command prints one JSON object per directory. Compare the configured projects with units discovered at `HEAD`. It reads metadata only. Check workflow steps, permissions and computed paths separately.
+To plan one unit or stack, pass its exact directory to `atlantis plan -d`. A parent directory doesn't select the units below it.
 
 Install Terragrunt 1.x on the server's `PATH`. Atlantis doesn't download it, and won't start with the experiment on if it's missing. To use a different release in each directory, install a version manager such as [tenv](https://github.com/tofuutils/tenv) and put its `terragrunt` command on `PATH`. An apply needs the same Terragrunt version as its plan. Terraform and OpenTofu versions resolve separately.
 
@@ -40,7 +36,7 @@ Suppose a change adds a network and an application that needs its ID. Atlantis c
 
 | Review | What happens on apply |
 | --- | --- |
-| First-creation preview for eligible new members | Atlantis runs the selected members in dependency order. The application receives the real network ID. |
+| First-creation preview for eligible new members | Atlantis plans and applies the selected members one at a time in dependency order. The application receives the real network ID. |
 | Saved plan for an existing member or standalone unit | Atlantis applies the reviewed binary for that unit. If a dependency's outputs changed since the plan, it stops and asks for a new plan. |
 
 If the ID is unavailable at plan time, configure a [dependency mock](https://docs.terragrunt.com/reference/hcl/blocks/dependency/) restricted to `plan`. Atlantis checks this restriction in the unit and in every file it includes or reads with `read_terragrunt_config`. An include path that only Terragrunt can compute fails the plan. A missing required output fails planning. Fix the mock and replan. Atlantis never creates the network to repair a failed preview.
@@ -65,5 +61,5 @@ Generated stack paths must be literal. Native projects use the built-in init, pl
 Track progress in [#7152](https://github.com/runatlantis/atlantis/issues/7152). These tests provide initial evidence for review.
 
 - [ ] Verify file selection, dependency ordering and plan limits on representative repositories with the [discovery and workflow tests](https://github.com/runatlantis/atlantis/blob/main/server/events/terragrunt_internal_test.go).
-- [ ] Verify first creation, stale plan rejection and recovery after partial failure with the [runner tests](https://github.com/runatlantis/atlantis/blob/main/server/core/terragrunt/runner/runner_test.go) and real Terragrunt releases.
+- [ ] Verify first creation, stale plan rejection and recovery after partial failure with the [runner tests](https://github.com/runatlantis/atlantis/blob/main/server/core/stack/runner_test.go) and real Terragrunt releases.
 - [ ] Exercise enablement, failed startup and rollback with pending plans. Extend the [configuration tests](https://github.com/runatlantis/atlantis/blob/main/cmd/terragrunt_internal_test.go) with upgrade evidence before graduation.
