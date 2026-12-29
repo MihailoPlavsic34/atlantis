@@ -1719,21 +1719,10 @@ mocks and apply together using live dependency outputs.
 Set `ATLANTIS_TERRAGRUNT_CASCADE_DEPENDENCIES=true` to include transitive
 dependents in plans. The default is `false`.
 
-### `--terragrunt-mirror` <Badge text="Experimental" type="warning"/>
-
-Set `ATLANTIS_TERRAGRUNT_MIRROR` to an HTTPS release mirror without credentials,
-a query string or a fragment. Atlantis uses
-official releases by default and verifies signed checksums for both sources.
-
 ### `--terragrunt-provider-cache` <Badge text="Experimental" type="warning"/>
 
 Set `ATLANTIS_TERRAGRUNT_PROVIDER_CACHE=false` to disable provider caching
 managed by Atlantis for Terragrunt projects. The default is `true`.
-
-### `--terragrunt-version` <Badge text="Experimental" type="warning"/>
-
-Set `ATLANTIS_TERRAGRUNT_VERSION` to a Terragrunt 1.x release for projects
-without an exact version pin. The default is `1.2.4`.
 
 ### `--tf-distribution`
 

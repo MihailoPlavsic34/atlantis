@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/hashicorp/go-version"
@@ -43,6 +44,24 @@ func execute(ctx context.Context, dir, binary string, args []string, env map[str
 	}
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+var stableVersion = regexp.MustCompile(`\bv?(1\.\d+\.\d+)\s*$`)
+
+// Version reports the Terragrunt release that runs in dir. Version managers
+// such as tenv and mise can select a different release for each directory.
+func Version(ctx context.Context, binary, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, binary, "--version") // #nosec G204 -- the operator installs the binary.
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("running terragrunt --version: %w", err)
+	}
+	match := stableVersion.FindSubmatch(bytes.TrimSpace(out))
+	if match == nil {
+		return "", fmt.Errorf("expected a stable Terragrunt 1.x release, got %q", bytes.TrimSpace(out))
+	}
+	return string(match[1]), nil
 }
 
 func (c Config) environment(dir string) map[string]string {

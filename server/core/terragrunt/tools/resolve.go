@@ -1,7 +1,8 @@
 // Copyright 2026 The Atlantis Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package tools selects pinned tools without executing repository code.
+// Package tools selects Terraform or OpenTofu for a unit without executing
+// repository code. Operators install Terragrunt themselves.
 package tools
 
 import (
@@ -17,12 +18,9 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const DefaultTerragrunt = "1.2.4"
-
 // Selection holds canonical versions. A missing engine version must be filled
 // from that distribution's client before recording the plan.
 type Selection struct {
-	Terragrunt    string
 	Engine        string
 	EngineVersion string
 }
@@ -39,13 +37,10 @@ func (p *pin) merge(value, source string) error {
 	return nil
 }
 
-func exact(value string, terragrunt bool) (string, error) {
+func exact(value string) (string, error) {
 	v, err := version.NewVersion(value)
 	if err != nil || v.String() != strings.TrimPrefix(value, "v") || len(v.Segments()) != 3 || v.Prerelease() != "" || v.Metadata() != "" {
 		return "", fmt.Errorf("expected an exact stable version X.Y.Z, got %q", value)
-	}
-	if terragrunt && v.Segments()[0] != 1 {
-		return "", fmt.Errorf("unsupported Terragrunt pin %q, supported range is >= 1.0.0, < 2.0.0", value)
 	}
 	return v.String(), nil
 }
@@ -61,9 +56,9 @@ func distribution(name string) (string, error) {
 }
 
 // Resolve accepts statically resolved HCL values from the catalog.
-// The nearest directory specifying each tool wins. Conflicts at the same
+// The nearest directory that pins an engine wins. Conflicts at the same
 // level or with an explicit HCL selection are errors.
-func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engineHint, versionHint string) (Selection, error) {
+func Resolve(repoDir, dir, defaultEngine, defaultEngineVersion, engineHint, versionHint string) (Selection, error) {
 	if !filepath.IsAbs(repoDir) || !filepath.IsLocal(dir) {
 		return Selection{}, fmt.Errorf("invalid repository or unit path %q", dir)
 	}
@@ -74,19 +69,16 @@ func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engin
 	defer root.Close()
 
 	dir = filepath.Clean(dir)
-	var tg, engine, engineVersion pin
+	var engine, engineVersion pin
 	for path := dir; ; path = filepath.Dir(path) {
-		pins, err := directoryPins(root, path, tg.value == "", engine.value == "")
+		pins, err := directoryPins(root, path)
 		if err != nil {
 			return Selection{}, err
-		}
-		if pins.tg.value != "" {
-			tg = pins.tg
 		}
 		if pins.engine.value != "" {
 			engine, engineVersion = pins.engine, pins.version
 		}
-		if path == "." || (tg.value != "" && engine.value != "") {
+		if path == "." || engine.value != "" {
 			break
 		}
 	}
@@ -102,7 +94,7 @@ func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engin
 		}
 	}
 	if versionHint != "" {
-		v, err := exact(versionHint, false)
+		v, err := exact(versionHint)
 		if err != nil {
 			return Selection{}, err
 		}
@@ -111,10 +103,6 @@ func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engin
 		}
 	}
 	if err := config.read(root, filepath.Join(dir, "terragrunt.hcl"), make(map[string]bool)); err != nil {
-		return Selection{}, err
-	}
-	selected, err := config.selectTerragrunt(tg, defaultTG)
-	if err != nil {
 		return Selection{}, err
 	}
 	if defaultEngine == "" {
@@ -128,36 +116,26 @@ func Resolve(repoDir, dir, defaultTG, defaultEngine, defaultEngineVersion, engin
 		config.engine.value = defaultEngine
 	}
 	if config.version.value == "" && config.engine.value == defaultEngine && defaultEngineVersion != "" {
-		config.version.value, err = exact(defaultEngineVersion, false)
+		config.version.value, err = exact(defaultEngineVersion)
 		if err != nil {
 			return Selection{}, err
 		}
 	}
-	return Selection{Terragrunt: selected, Engine: config.engine.value, EngineVersion: config.version.value}, nil
+	return Selection{Engine: config.engine.value, EngineVersion: config.version.value}, nil
 }
 
 type pins struct {
-	tg, engine, version pin
+	engine, version pin
 }
 
-func directoryPins(root *os.Root, dir string, wantTG, wantEngine bool) (pins, error) {
+func directoryPins(root *os.Root, dir string) (pins, error) {
 	var result pins
 	add := func(tool, raw, path string) error {
-		if tool == "terragrunt" {
-			if !wantTG {
-				return nil
-			}
-			v, err := exact(raw, true)
-			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
-			return result.tg.merge(v, path)
-		}
 		name, err := distribution(tool)
-		if !wantEngine || err != nil {
-			return nil
+		if err != nil {
+			return nil // Another tool's pin.
 		}
-		v, err := exact(raw, false)
+		v, err := exact(raw)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -166,7 +144,7 @@ func directoryPins(root *os.Root, dir string, wantTG, wantEngine bool) (pins, er
 		}
 		return result.version.merge(v, path)
 	}
-	for _, name := range []string{".terragrunt-version", ".terraform-version", ".tofu-version", ".opentofu-version", ".tool-versions", "mise.toml", ".mise.toml", ".config/mise/config.toml"} {
+	for _, name := range []string{".terraform-version", ".tofu-version", ".opentofu-version", ".tool-versions", "mise.toml", ".mise.toml", ".config/mise/config.toml"} {
 		path := filepath.Join(dir, name)
 		data, err := readFile(root, path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -191,7 +169,7 @@ func directoryPins(root *os.Root, dir string, wantTG, wantEngine bool) (pins, er
 			if err := toml.Unmarshal(data, &mise); err != nil {
 				return pins{}, fmt.Errorf("parsing %s: %w", path, err)
 			}
-			for _, tool := range []string{"terragrunt", "terraform", "tofu", "opentofu"} {
+			for _, tool := range []string{"terraform", "tofu", "opentofu"} {
 				raw, ok := mise.Tools[tool]
 				if !ok {
 					continue

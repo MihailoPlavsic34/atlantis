@@ -179,9 +179,7 @@ var testFlags = map[string]any{
 	TerragruntAutoplanLimitFlag: 42,
 	TerragruntBootstrapFlag:     false,
 	TerragruntCascadeFlag:       true,
-	TerragruntMirrorFlag:        "https://mirror.example.org",
 	TerragruntProviderCacheFlag: false,
-	TerragruntVersionFlag:       "1.2.0",
 }
 
 func TestExecute_Defaults(t *testing.T) {

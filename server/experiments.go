@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/runatlantis/atlantis/server/core/terragrunt/tools"
 )
 
 // ExperimentsDocumentationURL includes experiments not yet in a stable release.
@@ -32,9 +30,6 @@ func (c UserConfig) ValidateExperiments() error {
 	}
 	api := slices.Contains(c.Experiments, apiExperiment)
 	if slices.Contains(c.Experiments, terragruntExperiment) {
-		if err := tools.ValidateDefaults(c.TerragruntVersion, c.TerragruntMirror); err != nil {
-			return fmt.Errorf("%w, see %s", err, ExperimentsDocumentationURL)
-		}
 		if c.TerragruntAutoplanLimit < 1 {
 			return fmt.Errorf("terragrunt-autoplan-limit must be positive, see %s", ExperimentsDocumentationURL)
 		}

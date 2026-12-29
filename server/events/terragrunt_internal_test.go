@@ -69,17 +69,16 @@ func (l *tgLocks) GetPullStatus(models.PullRequest) (*models.PullStatus, error) 
 // tgPull is a pull request on a Git repository. Real builders and runners
 // handle it. Only the VCS, the locks and the Terragrunt binary are fake.
 type tgPull struct {
-	t         *testing.T
-	root      string
-	cli       *terragrunttest.CLI
-	vcs       *tgVCS
-	locks     *tgLocks
-	base      map[string]string // Files on the target branch.
-	installed []string          // Requested Terragrunt versions.
-	ctx       *command.Context
-	service   *TerragruntService
-	builder   *DefaultProjectCommandBuilder
-	runner    *DefaultProjectCommandRunner
+	t       *testing.T
+	root    string
+	cli     *terragrunttest.CLI
+	vcs     *tgVCS
+	locks   *tgLocks
+	base    map[string]string // Files on the target branch.
+	ctx     *command.Context
+	service *TerragruntService
+	builder *DefaultProjectCommandBuilder
+	runner  *DefaultProjectCommandRunner
 }
 
 func newTGPull(t *testing.T) *tgPull {
@@ -98,10 +97,8 @@ func newTGPull(t *testing.T) *tgPull {
 	p.service = &TerragruntService{
 		Catalog: tg.NewCatalog(), AutoplanLimit: 100, Bootstrap: true,
 		DefaultEngine: "terraform", DefaultEngineVersion: "1.11.1",
-		Ensure: func(_ context.Context, version string) (string, error) {
-			p.installed = append(p.installed, version)
-			return "/test/terragrunt", nil
-		},
+		Binary:  "/test/terragrunt",
+		Version: func(context.Context, string, string) (string, error) { return "1.2.4", nil },
 		EngineBinary: func(_ logging.SimpleLogging, name, version string) (string, string, error) {
 			return "/test/" + name, version, nil
 		},
@@ -191,10 +188,9 @@ func projectDirs(projects []command.ProjectContext) []string {
 
 func TestTerragruntUnitPlanAndApply(t *testing.T) {
 	p := newTGPull(t)
-	p.merged(map[string]string{"unit/terragrunt.hcl": "", ".terragrunt-version": "1.2.0"})
+	p.merged(map[string]string{"unit/terragrunt.hcl": ""})
 	p.push(map[string]string{"unit/terragrunt.hcl": "inputs = {}"})
 	p.plan(p.autoplan())
-	Equals(t, []string{"1.2.0"}, p.installed)
 	p.applyAll()
 	Equals(t, []string{"saved unit"}, p.cli.Applied)
 }

@@ -47,30 +47,26 @@ func terragruntPlanComment(output string) string {
 
 // TerragruntService is nil unless enabled by the server operator.
 type TerragruntService struct {
-	BaseFile                                            func(context.Context, command.ProjectContext, string, string) (bool, []byte, error)
-	Catalog                                             *tg.Catalog
-	AutoplanLimit                                       int
-	Cascade, ProviderCache, Bootstrap                   bool
-	DefaultVersion, DefaultEngine, DefaultEngineVersion string
-	Ensure                                              func(context.Context, string) (string, error)
-	EngineBinary                                        func(logging.SimpleLogging, string, string) (string, string, error)
-	exec                                                func(context.Context, string, string, []string, map[string]string) (string, string, error)
+	BaseFile                                    func(context.Context, command.ProjectContext, string, string) (bool, []byte, error)
+	Catalog                                     *tg.Catalog
+	AutoplanLimit                               int
+	Cascade, ProviderCache, Bootstrap           bool
+	Binary, DefaultEngine, DefaultEngineVersion string
+	Version                                     func(ctx context.Context, binary, dir string) (string, error)
+	EngineBinary                                func(logging.SimpleLogging, string, string) (string, string, error)
+	exec                                        func(context.Context, string, string, []string, map[string]string) (string, string, error)
 }
 
 func (s *TerragruntService) config(run context.Context, project command.ProjectContext, root, dir string, env map[string]string) (runner.Config, error) {
 	native := project.Terragrunt
 	var cfg runner.Config
-	defaultTG := s.DefaultVersion
-	if defaultTG == "" {
-		defaultTG = tools.DefaultTerragrunt
-	}
-	selection, err := tools.Resolve(root, project.RepoRelDir, defaultTG, s.DefaultEngine, s.DefaultEngineVersion, native.Engine, native.EngineVersion)
+	selection, err := tools.Resolve(root, project.RepoRelDir, s.DefaultEngine, s.DefaultEngineVersion, native.Engine, native.EngineVersion)
 	if err != nil {
-		return cfg, fmt.Errorf("resolving Terragrunt tools for %q: %w", project.RepoRelDir, err)
+		return cfg, fmt.Errorf("selecting Terraform or OpenTofu for %q: %w", project.RepoRelDir, err)
 	}
-	binary, err := s.Ensure(run, selection.Terragrunt)
+	version, err := s.Version(run, s.Binary, dir)
 	if err != nil {
-		return cfg, fmt.Errorf("installing Terragrunt %q: %w", selection.Terragrunt, err)
+		return cfg, err
 	}
 	engine, actual, err := s.EngineBinary(project.Log, selection.Engine, selection.EngineVersion)
 	if err != nil {
@@ -79,7 +75,7 @@ func (s *TerragruntService) config(run context.Context, project command.ProjectC
 	cfg = runner.Config{
 		Members:     native.Members,
 		PolicyCheck: len(project.PolicySets.PolicySets) > 0,
-		Binary:      binary, EnginePath: engine, Engine: selection.Engine, EngineVersion: actual, Version: selection.Terragrunt,
+		Binary:      s.Binary, EnginePath: engine, Engine: selection.Engine, EngineVersion: actual, Version: version,
 		Dir: dir, RepoDir: root, Workspace: project.Workspace, Head: project.Pull.HeadCommit,
 		Stack: native.Stack, Bootstrap: s.Bootstrap && (native.Stack || native.Connected), ProviderCache: s.ProviderCache,
 		ExpectedHash: project.ExpectedPlanHash,

@@ -57,6 +57,24 @@ func TestNewServer_GitHubUser(t *testing.T) {
 	Ok(t, err)
 }
 
+func TestNewServer_TerragruntMustBeInstalled(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := server.NewServer(
+		server.UserConfig{
+			DataDir:                 t.TempDir(),
+			AtlantisURL:             testAtlantisUrl,
+			LockingDBType:           testLockingDBType,
+			GithubHostname:          testGitHubHostName,
+			GithubUser:              testGitHubUser,
+			Experiments:             []string{"terragrunt"},
+			TerragruntAutoplanLimit: 100,
+		}, server.Config{
+			AtlantisVersion: testAtlantisVersion,
+		},
+	)
+	ErrContains(t, "needs Terragrunt 1.x on PATH", err)
+}
+
 func TestNewServer_EnableDriftDetectionWiresServices(t *testing.T) {
 	tmpDir := t.TempDir()
 	s, err := server.NewServer(

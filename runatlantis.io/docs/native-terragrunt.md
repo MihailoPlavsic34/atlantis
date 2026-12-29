@@ -23,7 +23,7 @@ atlantis terragrunt-compare . atlantis.yaml
 
 The command prints one JSON object per directory. Compare the configured projects with units discovered at `HEAD`. It reads metadata only. Check workflow steps, permissions and computed paths separately.
 
-Pin an exact release in `.terragrunt-version`. The server fallback is `1.2.4`. Terraform and OpenTofu resolve separately. Atlantis checks the signed release checksums and verifies the binary before use. The bundled [Gruntwork key](https://gruntwork.io/.well-known/pgp-key.txt) has fingerprint `68C8 0F86 DF98 E710 C0F2 2E2E 5777 74AC A847 CC49`. Protect the server's binary cache. With `--tf-download=false`, the verified version must already be cached.
+Install Terragrunt 1.x on the server's `PATH`. Atlantis doesn't download it, and won't start with the experiment on if it's missing. To use a different release in each directory, install a version manager such as [tenv](https://github.com/tofuutils/tenv) and put its `terragrunt` command on `PATH`. An apply needs the same Terragrunt version as its plan. Terraform and OpenTofu versions resolve separately.
 
 ## How Atlantis selects units
 
@@ -32,7 +32,7 @@ Pin an exact release in `.terragrunt-version`. The server fallback is `1.2.4`. T
 - For files a module reads outside the unit, use [`mark_as_read()`](https://docs.terragrunt.com/reference/hcl/functions/mark_as_read/) in `locals` or keep existing `extra_atlantis_dependencies` paths and globs. Discovery can miss computed paths. Check the planned projects before applying.
 - Atlantis adds direct dependents by default. Set `ATLANTIS_TERRAGRUNT_CASCADE_DEPENDENCIES=true` to include transitive dependents. Automatic planning stops above 100 units by default. Review the selection and plan a smaller scope manually if needed.
 
-See [server configuration](server-configuration.md#terragrunt-autoplan-limit) for mirror, version and planning settings.
+See [server configuration](server-configuration.md#terragrunt-autoplan-limit) for planning settings.
 
 ## Review a stack plan
 
@@ -66,5 +66,4 @@ Track progress in [#7152](https://github.com/runatlantis/atlantis/issues/7152). 
 
 - [ ] Verify file selection, dependency ordering and plan limits on representative repositories with the [discovery and workflow tests](https://github.com/runatlantis/atlantis/blob/main/server/events/terragrunt_internal_test.go).
 - [ ] Verify first creation, stale plan rejection and recovery after partial failure with the [runner tests](https://github.com/runatlantis/atlantis/blob/main/server/core/terragrunt/runner/runner_test.go) and real Terragrunt releases.
-- [ ] Review signature verification, cache integrity and offline use against the [installer tests](https://github.com/runatlantis/atlantis/blob/main/server/core/terragrunt/tools/install_internal_test.go).
 - [ ] Exercise enablement, failed startup and rollback with pending plans. Extend the [configuration tests](https://github.com/runatlantis/atlantis/blob/main/cmd/terragrunt_internal_test.go) with upgrade evidence before graduation.

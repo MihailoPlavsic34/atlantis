@@ -44,7 +44,7 @@ test.describe('experiment documentation', () => {
 
   test('links experimental Terragrunt settings to the operator guide', async ({ page }) => {
     await page.goto(`${origin}${main}`);
-    const flags = ['autoplan-limit', 'bootstrap', 'cascade-dependencies', 'mirror', 'provider-cache', 'version'];
+    const flags = ['autoplan-limit', 'bootstrap', 'cascade-dependencies', 'provider-cache'];
     for (const flag of flags) {
       await expect(page.locator(`h3#terragrunt-${flag}`)).toContainText('Experimental');
     }

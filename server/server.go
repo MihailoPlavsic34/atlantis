@@ -19,6 +19,7 @@ import (
 	"net/http/pprof"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/sqlstore"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
 	"github.com/runatlantis/atlantis/server/core/terragrunt"
-	"github.com/runatlantis/atlantis/server/core/terragrunt/tools"
+	"github.com/runatlantis/atlantis/server/core/terragrunt/runner"
 	"github.com/runatlantis/atlantis/server/jobs"
 	"github.com/runatlantis/atlantis/server/metrics"
 	"github.com/runatlantis/atlantis/server/scheduled"
@@ -787,12 +788,12 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	projectFinder := &events.DefaultProjectFinder{}
 	var nativeTG *events.TerragruntService
 	if slices.Contains(userConfig.Experiments, terragruntExperiment) {
+		binary, err := exec.LookPath("terragrunt")
+		if err != nil {
+			return nil, fmt.Errorf("the terragrunt experiment needs Terragrunt 1.x on PATH: %w", err)
+		}
 		if terraformClient == nil || defaultTfVersion == nil {
 			return nil, fmt.Errorf("native Terragrunt requires a configured Terraform or OpenTofu client")
-		}
-		installer := tools.NewInstaller(binDir, userConfig.TFDownload)
-		if userConfig.TerragruntMirror != "" {
-			installer.Mirror = userConfig.TerragruntMirror
 		}
 		engine := "terraform"
 		if defaultTfDistribution.BinName() == "tofu" {
@@ -813,10 +814,10 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			Cascade:              userConfig.TerragruntCascade,
 			ProviderCache:        userConfig.TerragruntProviderCache,
 			Bootstrap:            userConfig.TerragruntBootstrap,
-			DefaultVersion:       userConfig.TerragruntVersion,
+			Binary:               binary,
 			DefaultEngine:        engine,
 			DefaultEngineVersion: defaultTfVersion.String(),
-			Ensure:               installer.Ensure,
+			Version:              runner.Version,
 			EngineBinary:         terraformClient.EngineBinary,
 		}
 	}

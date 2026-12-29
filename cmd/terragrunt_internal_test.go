@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	. "github.com/runatlantis/atlantis/testing"
@@ -17,18 +16,15 @@ import (
 
 func TestTerragruntRejectsInvalidSettings(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "config.yaml")
-	Ok(t, os.WriteFile(file, []byte("terragrunt-version: 1.2.4\n"), 0600))
+	Ok(t, os.WriteFile(file, []byte("terragrunt-provider-cache: false\n"), 0600))
 	for _, tc := range []struct {
 		name, setting string
 		args          []string
 	}{
 		{"flag", "terragrunt-bootstrap", []string{"--terragrunt-bootstrap=false"}},
 		{"environment", "terragrunt-autoplan-limit", []string{}},
-		{"yaml", "terragrunt-version", []string{"--config", file}},
-		{"invalid version", "terragrunt-version", []string{"--experiments=terragrunt", "--terragrunt-version=0.72.5"}},
+		{"yaml", "terragrunt-provider-cache", []string{"--config", file}},
 		{"zero limit", "terragrunt-autoplan-limit", []string{"--experiments=terragrunt", "--terragrunt-autoplan-limit=0"}},
-		{"unsafe mirror", "terragrunt-mirror", []string{"--experiments=terragrunt", "--terragrunt-mirror=http://example.org"}},
-		{"mirror credentials", "terragrunt-mirror", []string{"--experiments=terragrunt", "--terragrunt-mirror=https://user:private@example.org"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "environment" {
@@ -39,7 +35,6 @@ func TestTerragruntRejectsInvalidSettings(t *testing.T) {
 			err := c.Execute()
 			ErrContains(t, tc.setting, err)
 			ErrContains(t, "docs/experiments", err)
-			Assert(t, !strings.Contains(err.Error(), "private"), "mirror credentials leaked")
 		})
 	}
 }

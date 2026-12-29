@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -105,6 +106,23 @@ func (p *project) planFails(want string) {
 	ErrContains(p.t, want, err)
 	_, err = os.Stat(p.planFile)
 	Assert(p.t, os.IsNotExist(err), "a failed plan must not leave a plan file")
+}
+
+// The fake binary answers like a version manager, which reads a pin from the
+// directory it runs in.
+func TestVersionComesFromTheUnitDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script")
+	}
+	binary := filepath.Join(t.TempDir(), "terragrunt")
+	Ok(t, os.WriteFile(binary, []byte("#!/bin/sh\necho \"terragrunt version $(cat pin)\"\n"), 0o700)) // #nosec G306 -- must be executable.
+	for pin, want := range map[string]string{"1.2.4": "1.2.4", "v1.1.6": "1.1.6", "0.99.0": "", "1.3.0-rc1": "", "latest": ""} {
+		dir := t.TempDir()
+		Ok(t, os.WriteFile(filepath.Join(dir, "pin"), []byte(pin), 0o600))
+		got, err := runner.Version(t.Context(), binary, dir)
+		Equals(t, want, got)
+		Equals(t, want == "", err != nil)
+	}
 }
 
 func TestExistingUnitAppliesItsSavedPlanOnce(t *testing.T) {

@@ -154,9 +154,7 @@ const (
 	TerragruntAutoplanLimitFlag      = "terragrunt-autoplan-limit"
 	TerragruntBootstrapFlag          = "terragrunt-bootstrap"
 	TerragruntCascadeFlag            = "terragrunt-cascade-dependencies"
-	TerragruntMirrorFlag             = "terragrunt-mirror"
 	TerragruntProviderCacheFlag      = "terragrunt-provider-cache"
-	TerragruntVersionFlag            = "terragrunt-version"
 	TFDistributionFlag               = "tf-distribution" // deprecated for DefaultTFDistributionFlag
 	TFDownloadFlag                   = "tf-download"
 	TFDownloadURLFlag                = "tf-download-url"
@@ -236,8 +234,6 @@ var stringSliceFlags = map[string]stringSliceFlag{
 }
 
 var stringFlags = map[string]stringFlag{
-	TerragruntVersionFlag: {description: "Default Terragrunt 1.x version for projects without a pin."},
-	TerragruntMirrorFlag:  {description: "Trusted HTTPS mirror for signed Terragrunt releases."},
 	ADTokenFlag: {
 		description: "Azure DevOps token of API user. Can also be specified via the ATLANTIS_AZUREDEVOPS_TOKEN environment variable.",
 	},
